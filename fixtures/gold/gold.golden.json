@@ -37,13 +37,18 @@
     },
     {
       "metric": "transfer_count_daily",
-      "version": 3,
+      "version": 4,
       "points": [
         {
           "timestampMs": 1769990400000,
           "value": 3
         }
       ]
+    },
+    {
+      "metric": "transfer_count_dust_daily",
+      "version": 1,
+      "points": []
     },
     {
       "metric": "transfer_count_protocol_daily",

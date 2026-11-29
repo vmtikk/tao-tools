@@ -547,6 +547,18 @@ distinct transfer leg's SS58 address (`palletIdOf`, `packages/core/src/chain/pal
 that `materializeGold` builds only when an entry references it. Wallet counts are unaffected, since
 pallet accounts are a handful of the 505K coldkeys.
 
+**Dust split too (2026-09-28, `transfer_count_daily` v4).** After the pallet split, the user series
+still had spikes up to 134x its ±14-day median. All the big ones were dust campaigns: two vanity
+addresses sharing the prefix `5HrN7fGZeGKp` received 1.62M transfers of mostly 1-10 rao from ~3,800
+wallets between 2024-03-22 and 05-13 (691K on 2024-04-23 alone), totalling under 1 TAO and never
+sending anything out; 2026-03-26 had 57,739 transfers of exactly 0.001 TAO to one address. 42% of
+all user transfers in history (3.16M of 7.5M) are 0.01 TAO or less. `transfer_count_daily` now
+counts user transfers of more than 0.01 TAO (the same dust boundary as `wallet_count_dust_filtered`)
+and `transfer_count_dust_daily` counts the rest, charted separately. Above the threshold no day
+exceeds ~4x its median; the largest remaining one, 2024-04-11, is the day Binance listed TAO (where
+our Binance price history starts). The fixed 0.01 TAO cutoff is a known simplification, since its
+USD value swings with the price; a price-relative threshold would be better.
+
 ### Phase 2.3 — reconciliation checkpoints
 
 ```

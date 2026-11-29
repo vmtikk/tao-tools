@@ -11,6 +11,7 @@ export default function HomePage() {
   const volumeSeries = gold.series.find((s) => s.metric === "volume_usd_daily");
   const transferCountSeries = gold.series.find((s) => s.metric === "transfer_count_daily");
   const protocolTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_protocol_daily");
+  const dustTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_dust_daily");
 
   return (
     <main>
@@ -69,7 +70,7 @@ export default function HomePage() {
       </section>
 
       <section className="chart-section">
-        <h2>Daily user transfers</h2>
+        <h2>Daily transfers</h2>
         <p className="section-subtitle">
           Daily, decoded from raw chain events, over whatever block range is currently backfilled.
           {transferCountSeries ? ` Metric v${transferCountSeries.version}.` : ""}
@@ -77,10 +78,26 @@ export default function HomePage() {
         <div className="chart-card">
           <TransferCountChart points={transferCountSeries?.points ?? []} />
           <p className="caveat">
-            <strong>Excludes runtime-driven transfers</strong> — any transfer with a pallet-derived
-            account (e.g. subtensor&apos;s own subnet accounts) on either side is counted in the protocol
-            chart below instead. Covers whatever prefix of chain history <code>chain:backfill</code> has
-            reached so far (tao-analytics-plan.md §6).
+            <strong>Transfers of more than 0.01 TAO between ordinary accounts.</strong> Dust transfers
+            (0.01 TAO or less) are charted separately below, since dust campaigns would otherwise dominate
+            this chart. Transfers touching a pallet-derived account (e.g. subtensor&apos;s own subnet
+            accounts) are in the protocol chart. The 0.01 TAO cutoff is fixed, so its USD value moves with
+            the price.
+          </p>
+        </div>
+      </section>
+
+      <section className="chart-section">
+        <h2>Daily dust transfers</h2>
+        <p className="section-subtitle">
+          User transfers of 0.01 TAO or less.
+          {dustTransferCountSeries ? ` Metric v${dustTransferCountSeries.version}.` : ""}
+        </p>
+        <div className="chart-card">
+          <TransferCountChart points={dustTransferCountSeries?.points ?? []} />
+          <p className="caveat">
+            Mostly bot-driven campaigns, not ordinary activity — e.g. 1.62M transfers of 1-10 rao into two
+            vanity addresses in March-May 2024, peaking at 691K on a single day.
           </p>
         </div>
       </section>

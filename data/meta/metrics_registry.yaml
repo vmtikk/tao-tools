@@ -203,15 +203,18 @@
     - v2: "restricted to Binance only (was: summed across every USD/USDT venue present). Found 2026-09-10: with real backfill history in place, venues started at very different dates, so the multi-venue sum jumped every time a new venue's history began — not a real activity change, just more venues contributing. Binance has continuous history back to 2024-04-11 (the earliest any venue has TAO data at all), so restricting to it makes every point in the series comparable to every other, at the cost of undercounting once Coinbase/OKX/MEXC are also trading."
 
 - name: transfer_count_daily
-  version: 3
+  version: 4
   definition: >
-    Count of user Balances.Transfer events per UTC day — transfers where neither
-    leg is a pallet-derived ("modl") account, over whatever block range is
-    currently in silver.transfers. Transfers touching a pallet account on either
-    leg are runtime-driven and counted separately in transfer_count_protocol_daily.
-    Requires chain bronze; absent in a Phase 1-only environment (see
-    materializeGold's guard on silver_transfers).
-  params: {}
+    Count of user Balances.Transfer events per UTC day moving more than 0.01 TAO
+    — transfers where neither leg is a pallet-derived ("modl") account, over
+    whatever block range is currently in silver.transfers. Same dust boundary as
+    wallet_count_dust_filtered (0.01 TAO or less is dust). Transfers touching a
+    pallet account are counted in transfer_count_protocol_daily, and user
+    transfers of 0.01 TAO or less in transfer_count_dust_daily. Requires chain
+    bronze; absent in a Phase 1-only environment (see materializeGold's guard on
+    silver_transfers).
+  params:
+    dust_threshold_rao: 10000000
   depends_on: []
   sql: >
     SELECT
@@ -220,12 +223,37 @@
     FROM silver_transfers
     WHERE from_coldkey NOT IN (SELECT coldkey FROM pallet_accounts)
       AND to_coldkey NOT IN (SELECT coldkey FROM pallet_accounts)
+      AND amount_rao > 10000000
     GROUP BY 1
     ORDER BY 1
   changelog:
     - v1: "initial (Phase 2.1) as transfer_count_per_block, one point per exact block timestamp — fine for the ~1,000-block Phase 2.1 tracer bullet, but found for real (2026-09-05) to produce 1.3M points against the real ~5.8M-block backfill prefix, which a browser cannot render (1.3M SVG bars) or even receive quickly (~200MB page, ~40s load)"
     - v2: "renamed to transfer_count_daily and rebucketed to UTC days, matching every other time-series metric in this registry (volume_usd_daily, account_balances_daily, wallet_count_*, exchange_balances_daily) — per-block resolution was never meaningful past a few thousand blocks anyway, since a chart can only show as many distinct columns as it has pixels"
     - v3: "excludes transfers with a pallet-derived account on either leg (2026-09-27). Subtensor runtime 411 (block 8,283,784) started sweeping per-subnet 'subtensr' sub-accounts into the main one ~200 times a block, plus ~1.8M/month of pallet<->user payouts — June 2026 showed 42.8M transfers, ~99% of them touching a pallet account, against ~350K/month of ordinary transfers. v2 read that as an 80x activity surge. Before 411 this removes only a few dozen transfers a month, so v3 stays comparable across the upgrade. The pallet-touching transfers moved to transfer_count_protocol_daily rather than being dropped"
+    - v4: "excludes user transfers of 0.01 TAO or less (2026-09-28). 42% of all user transfers in history (3.16M of 7.5M) are dust, and dust campaigns caused every large spike in v3: two vanity addresses sharing the prefix 5HrN7fGZeGKp received 1.62M transfers of mostly 1-10 rao from ~3,800 wallets (2024-03-22 to 05-13, peaking at 691K on 2024-04-23, 134x the rolling median), totalling under 1 TAO; 2026-03-26 had 57,739 transfers of exactly 0.001 TAO to one address. Above the threshold no day exceeds ~4x its ±14-day median. The dust moved to transfer_count_dust_daily rather than being dropped. The fixed 0.01 TAO threshold is a known simplification: its USD value varies a lot with price, and a price-relative threshold would be better (not built yet)"
+
+- name: transfer_count_dust_daily
+  version: 1
+  definition: >
+    Count of user Balances.Transfer events per UTC day moving 0.01 TAO or less
+    (neither leg a pallet-derived account) — the complement of
+    transfer_count_daily among user transfers. Dominated by dust campaigns
+    (e.g. mass 1-10 rao transfers to a single address), not ordinary activity.
+  params:
+    dust_threshold_rao: 10000000
+  depends_on: []
+  sql: >
+    SELECT
+      (timestamp_ms // 86400000) * 86400000 AS timestamp_ms,
+      COUNT(*) AS value
+    FROM silver_transfers
+    WHERE from_coldkey NOT IN (SELECT coldkey FROM pallet_accounts)
+      AND to_coldkey NOT IN (SELECT coldkey FROM pallet_accounts)
+      AND amount_rao <= 10000000
+    GROUP BY 1
+    ORDER BY 1
+  changelog:
+    - v1: "initial (2026-09-28), split out of transfer_count_daily v4"
 
 - name: transfer_count_protocol_daily
   version: 1

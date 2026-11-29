@@ -39,25 +39,29 @@ async function run(sql: string, transferValues: string | null): Promise<[number,
   return rows.map((r) => [Number(r[0]), Number(r[1])]);
 }
 
-// Day 0: two user transfers, one pallet->pallet sweep, one pallet->user payout.
+// Day 0: two user transfers, one pallet->pallet sweep, one pallet->user payout,
+//        and two user dust transfers (one exactly at the 0.01 TAO boundary).
 // Day 1: one user transfer, one user->pallet transfer.
 const MIXED = `
   (10, 0, 1000,     '5Alice', '5Bob',   1000000000),
   (10, 1, 5000,     '5Bob',   '5Carol',  500000000),
   (10, 2, 6000,     '${SUBTENSOR_SUBNET_97}', '${SUBTENSOR_MAIN}', 123788),
   (10, 3, 7000,     '${SUBTENSOR_MAIN}', '5Alice', 70000),
+  (10, 4, 8000,     '5Dave',  '5Sink',  10),
+  (10, 5, 9000,     '5Dave',  '5Sink',  10000000),
   (11, 0, 86401000, '5Carol', '5Alice',  200000000),
   (11, 1, 86402000, '5Bob',   '${SUBTENSOR_MAIN}', 1000)
 `;
 
 /**
  * Tier 2 (tao-analytics-plan.md §5): registry SQL run verbatim against a
- * small hand-authored fixture. v3 splits user transfers from pallet-touching
- * ones — see the registry changelog for the runtime-411 sweep volume that
- * made v2 read as an 80x activity surge.
+ * small hand-authored fixture. v3 split user transfers from pallet-touching
+ * ones (runtime-411 sweeps); v4 split dust (0.01 TAO or less, the same
+ * boundary as wallet_count_dust_filtered) from the rest — see the registry
+ * changelog for the dust campaigns behind the 2024 spikes.
  */
-describe("transfer_count_daily registry SQL (user transfers)", () => {
-  it("counts per UTC day only transfers where neither leg is a pallet account", async () => {
+describe("transfer_count_daily registry SQL (user transfers above dust)", () => {
+  it("counts per UTC day only non-dust transfers where neither leg is a pallet account", async () => {
     expect(await run(sqlFor("transfer_count_daily"), MIXED)).toEqual([
       [0, 2],
       [86400000, 1],
@@ -77,10 +81,17 @@ describe("transfer_count_protocol_daily registry SQL", () => {
     ]);
   });
 
-  it("is the exact complement of transfer_count_daily", async () => {
-    const user = await run(sqlFor("transfer_count_daily"), MIXED);
-    const protocol = await run(sqlFor("transfer_count_protocol_daily"), MIXED);
-    const total = [...user, ...protocol].reduce((sum, [, n]) => sum + n, 0);
-    expect(total).toBe(6);
+  it("together with the user and dust series, counts every transfer exactly once", async () => {
+    const series = await Promise.all(
+      ["transfer_count_daily", "transfer_count_dust_daily", "transfer_count_protocol_daily"].map((m) => run(sqlFor(m), MIXED)),
+    );
+    const total = series.flat().reduce((sum, [, n]) => sum + n, 0);
+    expect(total).toBe(8);
+  });
+});
+
+describe("transfer_count_dust_daily registry SQL", () => {
+  it("counts user transfers of 0.01 TAO or less, boundary included, and no pallet transfers", async () => {
+    expect(await run(sqlFor("transfer_count_dust_daily"), MIXED)).toEqual([[0, 2]]);
   });
 });
