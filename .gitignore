@@ -7,6 +7,7 @@ dist/
 # metrics_registry.yaml and exchange_labels.json are source config and stay tracked.
 data/bronze/
 data/silver/
+data/silver-v1-backup/
 data/gold/
 data/export/
 data/meta/*.parquet
