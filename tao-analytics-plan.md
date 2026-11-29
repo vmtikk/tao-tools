@@ -1,6 +1,6 @@
 # TAO Analytics — v1 Pipeline
 
-**Status:** Spec / not yet built
+**Status (2026-11-29):** Phases 0–3 built, Phase 4 next — see "Current status" below.
 **Scope:** Personal use, single user. No hosting costs, no public API, no redistribution.
 **Goal of v1:** Prove the pipeline works end to end on a small surface area. Subnet/alpha data is
 deliberately excluded — it is the v2 scale-up, and the whole point of v1 is to validate the shape
@@ -9,6 +9,40 @@ before taking that on.
 **Method:** TypeScript throughout, built in vertical slices. Every phase ends with a chart rendering
 in a browser from real data that travelled the full bronze → silver → gold → export → web path. No
 phase builds a layer that nothing above it consumes yet.
+
+---
+
+## Current status (2026-11-29)
+
+| Phase | State |
+|---|---|
+| 0 — Walking skeleton | ✅ Done, **except the Vercel deploy** (README "Going from local to real infra", step 3). The site runs locally only. |
+| 1 — Prices and volume | ✅ Done, with the deviations recorded in §4.1 (no direct TAO/BTC market; chart 2 is an implied cross-rate). 1.5's live edge is `packages/web/lib/useLiveTicker.ts`. |
+| 2 — Chain index | ✅ Done. Bronze blocks 1–8,929,643 (2026-09-06), silver decoded (2026-09-08), reconciliation run for real and clean to within dust (2026-09-28). |
+| 3 — Chain metrics | ✅ Mostly done. Wallet-count series 1 and 3, exchange labels and exchange balances are built and no longer provisional (genesis seed, 2026-09-28). **Series 2 (stake > 0) not built** — see 3.1. |
+| 4 — Supply in profit | ⏳ **Next.** 4.0 spike done and cost-basis rules decided 2026-11-29 (Phase 4, §7.3). 4.1 is next. |
+| 5 — Hardening | Not started. No nightly gold/export job, no CI, Blockmachine still on Pro. |
+
+**Deviations from this spec that are deliberate and stay** (mostly found for efficiency or
+correctness reasons once real data arrived; the README has the full account of each):
+
+- **Gold ships daily/weekly rollups, not 1-minute series.** 1-minute composites made `gold.json`
+  248MB. `price_composite_usd`/`_btc` are still materialized (`export: false`) for joins;
+  `price_composite_{usd,btc}_{daily,weekly}` are what the site reads.
+- **`volume_usd_daily` is Binance-only** (v2), so venues coming online don't read as volume jumps.
+- **Transfer counts are three series, not one:** `transfer_count_daily` (user transfers above
+  0.01 TAO, v4), `transfer_count_protocol_daily` (either leg a pallet-derived account — runtime
+  411's sweeps), `transfer_count_dust_daily` (user transfers of 0.01 TAO or less).
+- **`account_balances_daily` is sparse** (per coldkey, per day with activity, v3: genesis-seeded),
+  and the registry gained `shard_by` to compute large metrics one hash bucket at a time.
+- **Bronze sync runs on an always-on Linux server** (systemd timers in `deploy/`), not local
+  Docker, and the backfill checkpoint lives in R2 (`chain/meta/backfill_checkpoint.json`).
+- **Social data was added despite §1 listing it out of scope:** YouTube channel stats and Google
+  Trends (`social_trends_bittensor_weekly`). Independent of the chain path; kept.
+
+**Still promised by this spec and not built:** the Vercel deploy and nightly job (§9);
+wallet-count series 2 (§7.1); archiving reconciliation reads to `chain/checkpoints/` (§2); the
+cross-rate check as a nightly assertion (1.3); everything in Phase 5.
 
 ---
 
@@ -31,7 +65,8 @@ Charts 1–3 need no chain access and no paid plan. That is deliberate: three of
 before a dollar is spent, and they are the price series that chart 5 later depends on being correct.
 
 **Out of scope for v1:** subnet/alpha analytics, validator yields, APY, emissions breakdowns,
-social/off-chain data, anything requiring per-block resolution.
+social/off-chain data, anything requiring per-block resolution. (Social data was built anyway
+from 2026-09-10 — YouTube and Google Trends; see "Current status".)
 
 ---
 
@@ -121,6 +156,13 @@ local /data
   /export
     gold.json                      # what ships to Vercel
 ```
+
+As built (2026-11-29), the layout differs in the details: silver also has `balance_events`,
+`account_snapshots` (the genesis seed) and `google_trends`; gold holds one file per registry entry
+(daily/weekly price rollups, the three transfer-count series, social metrics); `/meta` also has the
+backfill, silver-materialization, price-backfill and reconciliation checkpoints. The backfill
+checkpoint is authoritative in R2 (`chain/meta/backfill_checkpoint.json`), so any machine with
+`.env` resumes from it.
 
 ### Sizing expectation
 
@@ -606,7 +648,8 @@ see below). Two real gaps found and fixed:
    entire transaction history every month. Both changes are covered by fixture-backed tests using
    the recorded real metadata in `fixtures/chain/` (no live chain access needed to test).
 
-**Still not run successfully for real** (last tried 2026-09-05, see Phase 3's 3.1 entry below for the
+**Superseded 2026-09-28: the full run happened and reconciled** (closeout item 3 below). Kept for
+history: **Still not run successfully for real** (last tried 2026-09-05, see Phase 3's 3.1 entry below for the
 full account — three attempts against the real backfilled prefix all failed before ever reaching a
 verdict: a real memory bug in `loadEventsFromSilver` unrelated to `UP_TO_BLOCK`, then RPC rate-limit
 contention with the concurrently-running `chain:backfill`, then the account's monthly RU budget
@@ -621,8 +664,8 @@ avoid re-fetching the same ground-truth reads if reconciliation is rerun.
 **Done when:** the event index is in bronze, reconciles against monthly checkpoints, and every row's
 `spec_version` reflects the runtime actually active at that block. (This was relaxed from "full" to
 "partial" on 2026-08-26 to avoid blocking on a multi-day background job; the full index landed
-2026-09-06 anyway, so the relaxation no longer matters — only the "reconciles against monthly
-checkpoints" clause is still outstanding.)
+2026-09-06 anyway, so the relaxation no longer matters. The "reconciles against monthly
+checkpoints" clause was met 2026-09-28. **Phase 2 is done.**)
 
 **Before trusting Phase 3's numbers, close out what 2.3 left open** (added 2026-08-27; status as of
 2026-09-09, the next session's actual starting point):
@@ -661,7 +704,7 @@ checkpoints" clause is still outstanding.)
    the monthly quota the backfill itself blew through) didn't materialize: reconciliation is far
    cheaper than the backfill because most of the 505,493 coldkeys are touched once, not every
    window. Budget is no longer the open question — the run itself just needs to happen.
-5. **Found and fixed 2026-09-11, before the run happened: budget was solved but wall-clock time
+4. **Found and fixed 2026-09-11, before the run happened: budget was solved but wall-clock time
    wasn't.** `reconcileBalances` awaited one `state_getStorage` call per coldkey at a time — the
    same latency-bound shape §6's Phase 2 samples already diagnosed for `chain:backfill` (~270ms/call
    RTT, not the rate limit, dominates at concurrency 1). Projected over 1,674,167 calls: **~5 days**,
@@ -672,7 +715,7 @@ checkpoints" clause is still outstanding.)
    checkpoints" section for the full note, including that reconciliation's call shape (single reads,
    not two-per-block) hasn't yet been confirmed to hit the backfill's measured ~110-120 calls/s
    ceiling — worth a short real sample before committing to the full range.
-6. **First real run against live chain data, 2026-09-11 (small samples, blocks 1-20,000) — both the
+5. **First real run against live chain data, 2026-09-11 (small samples, blocks 1-20,000) — both the
    fix above held up, and it immediately found a second, previously-unknown real gap.** Concurrency
    50 and cross-run checkpointing both worked cleanly against the live API. But the sample surfaced
    `Balances.DustLost` — the runtime reaping an account once a mutation drops its free balance below
@@ -689,7 +732,8 @@ checkpoints" clause is still outstanding.)
    reconciliation reflects it** — that rerun, not RPC budget or throughput, is now the long pole
    before Phase 3's numbers can be confirmed. See the README's "Decoding bronze -> silver at full
    scale" and "Phase 2.3 — reconciliation checkpoints" sections for the full account.
-4. Phase 3's `account_balances_daily` (3.1) and the two wallet-count series have now been built and
+6. ✅ **Resolved 2026-09-28** by item 3 (reconciliation clean, genesis seed removed every negative
+   balance). Earlier status, kept for history: Phase 3's `account_balances_daily` (3.1) and the two wallet-count series have now been built and
    run against the **complete** index, but still ahead of step 3 passing — **their numbers remain
    provisional** until reconciliation actually confirms the fold. There is now hard evidence that
    caveat is load-bearing rather than ceremonial: `account_balances_daily` contains 116,930
@@ -705,6 +749,10 @@ checkpoints" clause is still outstanding.)
 | 3.1 | `account_balances_daily` from the full index; wallet counts, all three series (§7.1); chart 4 |
 | 3.2 | Exchange label set (§7.2) — manual research, can start any time from Phase 1 onward |
 | 3.3 | Exchange balances chart, falls out of 3.1 + 3.2 at zero marginal cost |
+
+**Update 2026-09-28: no longer provisional.** Reconciliation passed and `account_balances_daily` v3
+is genesis-seeded (closeout item 3 above); the "provisional" paragraphs below, including 3.3's
+negative-balance findings, are kept as history. What 3.1 still lacks is series 2 (stake > 0).
 
 **3.1 built against the complete index as of 2026-09-09, and still provisional:
 `chain:reconcile-checkpoints` has never completed successfully against real chain data.** The
@@ -728,6 +776,10 @@ comes back clean. 3.3 below quantifies exactly how unverified they are.
 - **Series 2 (stake > 0) is not built** — §4.2's known gap still stands: stake events are keyed by
   hotkey, not coldkey, and turning that into "coldkeys with stake > 0" needs a hotkey→coldkey mapping
   via the `Owner` storage item. That's an RPC job, so it's blocked on RU budget same as reconciliation.
+  **Revised 2026-11-29 (Phase 4.0 spike): probably no RPC needed.** Pre-dTAO, every
+  `StakeAdded`/`StakeRemoved` sits in the same extrinsic as the coldkey's `Balances.Withdraw`/
+  `Deposit` for the same amount, and from dTAO (spec 233, block 4,920,350) the stake events carry
+  the coldkey themselves. The coldkey can be read from bronze. See Phase 4.0.
 - Real output (2026-09-09, complete index through block 8,929,643): wallet count grows from 8
   coldkeys at genesis (March 2023) to **373,113** (free balance > 0) / **94,392** (dust-filtered,
   > 0.01 TAO), over 1,256 daily points. `account_balances_daily` itself is 4,161,851 rows across
@@ -788,6 +840,54 @@ sizing reconciliation — both need the same per-coldkey `System.Account` reads.
 |---|---|
 | 4.1 | Cost-basis reducer in `core`, unit tested under both emission rules, decision documented in the registry before any materialization runs |
 | 4.2 | Join to composite price at block timestamp; `supply_in_profit_daily`; chart 5, labeled "estimated cost basis" |
+
+**4.0 — spike, done 2026-11-29.** Event census of bronze, decoding sampled 40-block windows at
+blocks 1.0M, 3.0M, 4.9M, 5.5M, 7.0M and 8.8M (specs 127–443), plus a check of which venues serve
+daily TAO candles from 2023. No RPC used. Findings:
+
+1. **Silver has no stake data after dTAO.** `stake_events.parquet` ends at block 4,920,346. From
+   spec 233 (block 4,920,350, Feb 2025) `StakeAdded`/`StakeRemoved` have 6 fields
+   (`coldkey, hotkey, tao_amount, alpha_amount, netuid, fee`), and `decodeEvents.ts` skips any
+   shape that isn't the old 2-field one. Bronze holds all of it, so this is a decode change and a
+   local `chain:materialize-silver` rerun, not a new backfill.
+2. **Staking moves TAO out of free balance, and that's already in the fold.** Every staking era
+   pairs the stake event with a free-balance move by the coldkey for the same TAO amount, in the
+   same extrinsic:
+   - pre-dTAO: `Balances.Withdraw` on stake, `Balances.Deposit` on unstake;
+   - dTAO (seen at 5.5M, 7.0M): same Withdraw/Deposit pairing, and the stake event names the
+     coldkey;
+   - latest runtimes (seen at 8.8M, spec 443): a `Balances.Transfer` between the coldkey and a
+     per-subnet pallet account (`5EYCAe5jLQhn6ofDS…`), so it lands in `silver_transfers`.
+
+   The reconciled free-balance fold therefore sees staking as TAO leaving the wallet and unstaking
+   as TAO arriving. That's correct for free balance, but cost basis must not treat an unstake as a
+   fresh purchase.
+3. **Coldkeys for stake events need no `Owner` RPC map.** dTAO-era events carry the coldkey.
+   Pre-dTAO ones sit in the same extrinsic as the coldkey's Withdraw/Deposit. That pairing needs
+   the event's extrinsic index, which silver doesn't store yet (it has `event_index` only).
+4. **Emissions mostly never touch free balance.** Pre-dTAO, a small part lands as
+   `Balances.Deposit` events in the block's *Initialization* phase (~0.16 TAO/block at 3.0M, to
+   many coldkeys). From dTAO, nothing at 5.5M. By 8.8M, `Balances.Issued` 0.5 TAO/block plus
+   ~108 Initialization Deposits per block, which go to the per-subnet pallet accounts. Staking
+   rewards accrue to stake (TAO pre-dTAO, alpha after) and only reach free balance when unstaked,
+   mixed into the same Deposit/Transfer as the principal. Silver doesn't record the event phase,
+   so Initialization-phase emission deposits can't currently be told apart from extrinsic ones.
+5. **The price gap before 2024-04-11 can be closed.** Binance 1m (our earliest) starts on
+   2024-04-11, but the chain starts on 2023-03-20. Daily TAO/USDT candles exist via ccxt from
+   **MEXC (2023-03-03)**, **Bitget (2023-03-30)**, Gate.io (2023-09-05) and KuCoin (2023-12-20). Gate's
+   "10000 points ago" cap is ~27 years at 1d. Cost basis needs no finer than daily resolution,
+   so a daily composite covering the whole chain is buildable free with the existing adapters.
+
+**Decisions made 2026-11-29:** see §7.3's "Decisions" table. In short: liquid + staked supply,
+basis carried through staking, emissions at market price, genesis TAO at the first available
+price, no new price venues (chart starts 2024-04-11).
+
+**Next, in order:**
+1. **4.1:** the cost-basis reducer in `core` (pure, integer-ratio basis), tested under both
+   emission rules.
+2. **Stake decoding:** dTAO 6-field stake events plus extrinsic index/phase in silver, then a
+   `chain:materialize-silver` rerun.
+3. **4.2:** `supply_in_profit_daily` and chart 5.
 
 ### Phase 5 — Hardening
 
@@ -867,6 +967,30 @@ the chart is self-documenting.
 
 **Do not call this MVRV.** It isn't. Label it "estimated cost basis."
 
+**Decisions (made 2026-11-29, after the Phase 4.0 spike).** These go into
+`supply_in_profit_daily`'s registry `params` and `definition` when the entry is added in 4.2.
+They're recorded here first because a registry entry needs working SQL.
+
+| Param | Value | Meaning |
+|---|---|---|
+| `supply_scope` | `liquid_plus_staked` | Supply = free balance + staked TAO principal, per coldkey, pallet-derived accounts excluded. |
+| `stake_basis` | `carried` | Staking doesn't sell. The staked amount takes its share of the coldkey's basis into a stake bucket and gets it back on unstake. Returned TAO up to the principal comes back at the carried basis. |
+| `emission_basis` | `market` | Staking rewards (TAO returned beyond the principal) and emission deposits into free balance enter at the day's market price. The reducer still supports `zero`, unit-tested under both (4.1). |
+| `genesis_basis` | `first_available_price` | Genesis balances enter at the earliest price we have. |
+| `price_source` | `existing` | No new venues. Our earliest price is Binance 1m, 2024-04-11. Every inflow before then is marked at the first available daily composite, and the chart starts on 2024-04-11. |
+
+Consequences, written down so the chart's label can say so:
+- **Genesis TAO and every 2023 to early-2024 inflow share one basis:** the 2024-04-11 price, not
+  the genesis-day price. The "genesis-day price" rule would need the early daily candles found in
+  4.0 (MEXC from 2023-03-03), which were declined for now. That stays the upgrade path if early
+  holders' basis turns out to matter.
+- **When unstaking returns less TAO than was staked** (dTAO-era alpha moved against the holder),
+  the shortfall shrinks the carried principal proportionally. It is a realized loss, not an inflow.
+- **Building `liquid_plus_staked`/`carried` needs, before 4.2:** decoding the dTAO-era 6-field
+  stake events, and adding the extrinsic index (and event phase) to silver so pre-dTAO stake events
+  can be paired with their coldkey's Withdraw/Deposit. That's one local
+  `chain:materialize-silver` rerun, no RPC. The same work unblocks wallet-count series 2 (§7.1).
+
 ---
 
 ## 8. Metric registry — build this in Phase 0
@@ -901,6 +1025,10 @@ definition changing without its version.
 ---
 
 ## 9. Deployment
+
+**Status (2026-11-29): not deployed.** The site builds and prerenders (`next build`), but no Vercel
+project, nightly job or deploy hook exists yet. The only scheduled jobs are the bronze sync timers
+on the server.
 
 - **Next.js on Vercel Hobby: $0.** 100 GB bandwidth, 1M edge requests, 1M function invocations,
   4 CPU-hours, 100 build minutes monthly. A personal dashboard won't approach any of it.
