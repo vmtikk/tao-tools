@@ -891,8 +891,18 @@ price, no new price venues (chart starts 2024-04-11).
    alpha held, clamped to 1). A negative liquid balance carries no cost, and refills before new
    TAO is costed. Liquid balance is property-tested to equal the existing balance fold.
    `supplyInProfit` counts a basis strictly below spot as in profit.
-2. **Stake decoding:** dTAO 6-field stake events plus extrinsic index/phase in silver, then a
-   `chain:materialize-silver` rerun.
+2. **Stake decoding: code done 2026-11-29 (silver schema v2), full rerun pending.** Every era's
+   stake events are decoded, contract-tested against real spec-273 and spec-443 blocks
+   (`fixtures/chain/blocks-dtao-stake-events.json`), and every row carries `extrinsic_index` and
+   `phase`.
+
+   Found while recording the fixtures: `StakeMoved`/`StakeTransferred`/`StakeSwapped` each come
+   with a `StakeRemoved` + `StakeAdded` pair in the same extrinsic. 4.2 must treat that pair as a
+   stake-to-stake move (basis carried over, and to the new coldkey for `StakeTransferred`), not as
+   an unstake into liquid plus a fresh stake.
+
+   The rerun now resumes from progress committed inside the staging DB, so stopping mid-run
+   (Ctrl+C, shutdown, even a hard power-off) is safe.
 3. **4.2:** `supply_in_profit_daily` and chart 5.
 
 ### Phase 5 — Hardening

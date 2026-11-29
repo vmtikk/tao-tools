@@ -487,6 +487,27 @@ the next long run:
   (`SELECT MAX(block_number) FROM transfers`, which lands on a batch boundary) and rewrite the
   checkpoint to match, rather than redecoding from scratch.
 
+**Silver schema v2 (2026-11-29, Phase 4.0): stake events from every era, plus event phases.**
+Until then `stake_events` stopped at block 4,920,346. The dTAO stake events (spec 233+) have a
+6-field shape that the decoder silently skipped. Now:
+- `stake_events` holds `StakeAdded`/`StakeRemoved` in every shape (coldkey, hotkey, netuid, TAO,
+  alpha, fee; coldkey is null before dTAO), plus `StakeMoved`/`StakeTransferred`/`StakeSwapped`/
+  `StakeAndHotkeyTransferred` with their destinations.
+- A stake method with an unknown field count now throws, so the block is skipped and logged
+  instead of dropped silently.
+- All three tables carry `extrinsic_index` and `phase`. Pre-dTAO stake events can be paired with
+  their coldkey's Withdraw/Deposit in the same extrinsic, and block-initialization deposits
+  (emissions) can be told apart from extrinsic-driven ones.
+
+Resuming changed too:
+- Progress is now a `silver_progress` row inside the staging DB, committed in the same
+  transaction as each batch's rows. A kill can no longer leave rows the progress doesn't know
+  about, and a NUL-filled JSON checkpoint after a hard power-off no longer matters. The JSON file
+  is just a readable mirror now.
+- A staging DB from another schema version is discarded and the range redecoded from scratch,
+  never resumed into. Bump `SILVER_SCHEMA_VERSION` in `materializeChainSilver.ts` whenever a
+  silver table's columns change.
+
 **A fourth thing, found for real 2026-09-11 by actually running `chain:reconcile-checkpoints` against
 live chain data for the first time (see that section below): `Balances.DustLost` was never decoded,
 and it should have been from the start.** Substrate reaps an account once a balance mutation drops

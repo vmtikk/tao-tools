@@ -9,7 +9,7 @@ import {
   readMaterializeSilverCheckpoint,
   writeMaterializeSilverCheckpoint,
 } from "../src/chain/materializeSilverCheckpoint.js";
-import { metaDir } from "../src/paths.js";
+import { metaDir, silverDir } from "../src/paths.js";
 
 const metadataFixture = JSON.parse(
   readFileSync(join(import.meta.dirname, "..", "..", "..", "fixtures", "chain", "metadata-specVersion101.json"), "utf-8"),
@@ -207,6 +207,82 @@ describe("materializeChainSilver (resumable)", () => {
 
     // Block 90's stake event must still be there exactly once, not twice.
     expect(second.stakeEventsRowCount).toBe(1);
+  });
+
+  const block90 = () => ({
+    blockNumber: stakeFixture.block90StakeAdded.blockNumber,
+    blockHash: stakeFixture.block90StakeAdded.blockHash,
+    eventsHex: stakeFixture.block90StakeAdded.eventsHex,
+    timestampHex: stakeFixture.block90StakeAdded.timestampHex,
+  });
+  const blocks = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) =>
+      // Real timestamps everywhere: an all-null column in one bronze file
+      // types differently from the next file's VARCHAR.
+      from + i === 90 ? block90() : { ...emptyRecord(from + i), timestampHex: stakeFixture.block90StakeAdded.timestampHex },
+    );
+
+  it("resumes from the staging DB's own progress when a hard power-off left the JSON checkpoint NUL-filled", async () => {
+    // Found for real (2026-09): the rename lands but the bytes never flush,
+    // leaving a checkpoint of the right length full of NUL bytes. Progress
+    // now commits in the same transaction as each batch's rows, so the
+    // staging DB alone knows where to resume.
+    await writeChainMetadataBronze({ specVersion: 101, metadataHex: metadataFixture.metadataHex, capturedAtBlock: 1 });
+    await writeChainEventsBronze({ records: blocks(1, 50), fromBlock: 1, toBlock: 50, specVersion: 101 });
+    await materializeChainSilver({ resumable: true, batchBlocks: 25 });
+
+    const checkpointPath = `${metaDir()}/chain_materialize_silver_checkpoint.json`;
+    writeFileSync(checkpointPath, " ".repeat(readFileSync(checkpointPath).length));
+    await writeChainEventsBronze({ records: blocks(51, 100), fromBlock: 51, toBlock: 100, specVersion: 101 });
+
+    const batchStarts: number[] = [];
+    const result = await materializeChainSilver({
+      resumable: true,
+      batchBlocks: 25,
+      onProgress: ({ batchStart }) => void batchStarts.push(batchStart),
+    });
+    expect(batchStarts).toEqual([51, 76]);
+    expect(result.stakeEventsRowCount).toBe(1);
+    expect(readMaterializeSilverCheckpoint(1)?.lastCompletedBatchEnd).toBe(100);
+  });
+
+  it("starts clean, instead of resuming, when the staging DB was built with an older silver schema", async () => {
+    await writeChainMetadataBronze({ specVersion: 101, metadataHex: metadataFixture.metadataHex, capturedAtBlock: 1 });
+    await writeChainEventsBronze({ records: blocks(1, 100), fromBlock: 1, toBlock: 100, specVersion: 101 });
+
+    // A pre-2026-11-29 staging DB: old stake_events columns, no progress
+    // table, one stale row, and a checkpoint claiming the whole range is done.
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(silverDir(), { recursive: true });
+    const instance = await DuckDBInstance.create(`${silverDir()}/.materialize_silver_staging.duckdb`);
+    const conn = await instance.connect();
+    await conn.run("CREATE TABLE stake_events (block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT, kind VARCHAR, hotkey VARCHAR, amount_rao BIGINT);");
+    await conn.run("INSERT INTO stake_events VALUES (7, 0, 0, 'stakeAdded', '5Stale', 1);");
+    conn.closeSync();
+    instance.closeSync();
+    writeMaterializeSilverCheckpoint({ fromBlock: 1, lastCompletedBatchEnd: 100, updatedAtMs: Date.now() });
+
+    const batchStarts: number[] = [];
+    const result = await materializeChainSilver({
+      resumable: true,
+      batchBlocks: 50,
+      onProgress: ({ batchStart }) => void batchStarts.push(batchStart),
+    });
+    expect(batchStarts).toEqual([1, 51]);
+    expect(result.stakeEventsRowCount).toBe(1);
+
+    const check = await DuckDBInstance.create(":memory:");
+    const c = await check.connect();
+    const rows = await (
+      await c.run(`SELECT block_number, coldkey, hotkey, phase, extrinsic_index FROM read_parquet('${silverDir()}/stake_events.parquet')`)
+    ).getRows();
+    c.closeSync();
+    check.closeSync();
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0]![0])).toBe(90);
+    expect(rows[0]![1]).toBeNull();
+    expect(rows[0]![3]).toBe("ApplyExtrinsic");
+    expect(Number.isInteger(rows[0]![4])).toBe(true);
   });
 
   it("fails loudly instead of deleting a staging DB that's open in another (live) process", async () => {

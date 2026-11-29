@@ -42,37 +42,45 @@ export interface WithdrawEvent {
  */
 export type BalanceEvent = TransferEvent | DepositEvent | WithdrawEvent;
 
-/**
- * A decoded `SubtensorModule::StakeAdded` — pre-dTAO shape only (2 fields:
- * hotkey, amount). Note this is keyed by {@link Hotkey}, not {@link Coldkey}:
- * the raw event only names the hotkey that gained stake, confirmed against
- * real bronze data (2026-08-27) by cross-referencing the account against a
- * `DelegateAdded(coldkey, hotkey, take)` event where it appears on the
- * hotkey side. Attributing stake to the coldkey that owns it needs a
- * separate hotkey->coldkey lookup (the `Owner` storage item) — this type
- * deliberately doesn't pretend to have that yet.
- */
-export interface StakeAddedEvent {
-  kind: "stakeAdded";
-  blockNumber: BlockNumber;
-  eventIndex: number;
-  hotkey: Hotkey;
-  amount: Rao;
-}
-
-/** A decoded `SubtensorModule::StakeRemoved` — see {@link StakeAddedEvent}. */
-export interface StakeRemovedEvent {
-  kind: "stakeRemoved";
-  blockNumber: BlockNumber;
-  eventIndex: number;
-  hotkey: Hotkey;
-  amount: Rao;
-}
+export type StakeEventKind =
+  | "stakeAdded"
+  | "stakeRemoved"
+  | "stakeMoved"
+  | "stakeTransferred"
+  | "stakeSwapped"
+  | "stakeAndHotkeyTransferred";
 
 /**
- * Everything the (future) stake-reconstruction fold knows how to apply.
- * Deliberately excludes the dTAO/subnet-token era's 6-field StakeAdded/
- * StakeRemoved (spec_version 438+, netuid-bearing) — that's subnet/alpha-
- * denominated stake, out of v1 scope (tao-analytics-plan.md §1, §13).
+ * A decoded `SubtensorModule` stake event, in one shape across every runtime
+ * era (tao-analytics-plan.md Phase 4.0):
+ *
+ * - **Pre-dTAO** (specs 101-219): `StakeAdded`/`StakeRemoved(hotkey, amount)`.
+ *   The event names no coldkey, so `coldkey` is null. The coldkey is the one
+ *   whose `Balances.Withdraw`/`Deposit` sits in the same extrinsic for the
+ *   same amount, and the pipeline pairs them using the extrinsic index. A
+ *   hotkey is not a coldkey (§3), so this type never guesses.
+ * - **dTAO** (spec 233+): `StakeAdded`/`StakeRemoved(coldkey, hotkey, tao,
+ *   alpha, netuid[, fee])`, plus `StakeMoved`, `StakeTransferred`,
+ *   `StakeSwapped` and (spec 437+) `StakeAndHotkeyTransferred`. On real
+ *   chain data, each of those four comes with a `StakeRemoved` + `StakeAdded`
+ *   pair in the same extrinsic, so it summarises a move rather than being an
+ *   extra flow of its own.
+ *
+ * `amount` is always the TAO side. `netuid`/`dest*` are the origin and
+ * destination of moves; null where the event has no such field.
  */
-export type StakeEvent = StakeAddedEvent | StakeRemovedEvent;
+export interface StakeEvent {
+  kind: StakeEventKind;
+  blockNumber: BlockNumber;
+  eventIndex: number;
+  coldkey: Coldkey | null;
+  hotkey: Hotkey;
+  netuid: number | null;
+  amount: Rao;
+  /** Alpha (subnet token) amount, dTAO `StakeAdded`/`StakeRemoved` only. Not rao: a different token. */
+  alpha: bigint | null;
+  fee: Rao | null;
+  destColdkey: Coldkey | null;
+  destHotkey: Hotkey | null;
+  destNetuid: number | null;
+}

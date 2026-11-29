@@ -34,13 +34,28 @@ function numericCodecToBigInt(codec: unknown): bigint {
   return c.toBigInt();
 }
 
+const STAKE_METHODS = new Set([
+  "StakeAdded",
+  "StakeRemoved",
+  "StakeMoved",
+  "StakeTransferred",
+  "StakeSwapped",
+  "StakeAndHotkeyTransferred",
+]);
+
+/** Numbers (amounts, netuids) to bigint, addresses to SS58 strings. */
+function toPlain(codec: unknown): bigint | string {
+  const c = codec as { toBigInt?: () => bigint };
+  return typeof c.toBigInt === "function" ? c.toBigInt() : String(codec);
+}
+
 /**
- * Only `pallet_balances` `Transfer`/`Deposit`/`Withdraw`/`DustLost` and
- * pre-dTAO `SubtensorModule` `StakeAdded`/`StakeRemoved` are extracted —
- * every other event (every other pallet, plus the dTAO-era 6-field stake
- * shape) passes through bronze untouched and gets decoded later, when a
- * phase needs it (§10: "Store the entire System.Events blob per block,
- * unparsed hex... Decode selectively at silver.").
+ * Extracts `pallet_balances` `Transfer`/`Deposit`/`Withdraw`/`DustLost` and
+ * every `SubtensorModule` stake event shape (normalize.ts's
+ * `normalizeStakeEvent` knows the layouts). Everything else passes through
+ * bronze untouched and gets decoded later, when a phase needs it (§10:
+ * "Store the entire System.Events blob per block, unparsed hex... Decode
+ * selectively at silver.").
  *
  * `DustLost { account, amount }` has the same two-field shape as
  * `Withdraw { who, amount }` — see `normalize.ts`'s doc comment for why it
@@ -62,34 +77,39 @@ function toDecodedEvent(event: { section: string; method: string; data: unknown 
     return null;
   }
 
-  if (section === "subtensormodule" && (event.method === "StakeAdded" || event.method === "StakeRemoved")) {
-    // Pre-dTAO shape only (2 fields: hotkey, amount). The dTAO/subnet-token
-    // rewrite (spec_version 438+, discovered 2026-08-27 against real bronze)
-    // widens this to 6 fields including a netuid — subnet/alpha-denominated
-    // stake, out of v1's TAO-only scope (tao-analytics-plan.md §1, §13).
-    // Anything that isn't the 2-field shape is left undecoded here rather
-    // than guessed at.
-    if (data.length !== 2) return null;
-    const [hotkey, amount] = [data[0], data[1]];
-    return { section, method: event.method, data: [String(hotkey), numericCodecToBigInt(amount)] };
+  if (section === "subtensormodule" && STAKE_METHODS.has(event.method)) {
+    return { section, method: event.method, data: Array.from(data, toPlain) };
   }
 
   return null;
 }
 
+/** Where in the block an event was emitted. `extrinsicIndex` is null outside `ApplyExtrinsic`. */
+export interface EventPhase {
+  phase: "ApplyExtrinsic" | "Initialization" | "Finalization";
+  extrinsicIndex: number | null;
+}
+
 export interface DecodedChainEvents {
   balanceEvents: BalanceEvent[];
   stakeEvents: StakeEvent[];
+  /** Indexed by `eventIndex`, one entry per event in the block (decoded or not). */
+  phases: EventPhase[];
 }
 
 /**
  * Decodes one block's raw `System.Events` hex into normalized balance and
- * (pre-dTAO) stake events, in event order, in a single pass over the
- * `Vec<EventRecord>` SCALE decode — that decode is the dominant cost of
- * `chain:materialize-silver` (hours over the full backfill), so extracting
- * two event kinds must not mean decoding the same bytes twice. `eventsHex`
- * of `"0x00"` (the empty-Vec encoding ingest normalizes a null storage read
- * to) decodes to zero events of either kind.
+ * stake events, plus every event's phase, in event order, in a single pass
+ * over the `Vec<EventRecord>` SCALE decode — that decode is the dominant cost
+ * of `chain:materialize-silver` (hours over the full backfill), so extracting
+ * several event kinds must not mean decoding the same bytes twice.
+ * `eventsHex` of `"0x00"` (the empty-Vec encoding ingest normalizes a null
+ * storage read to) decodes to zero events.
+ *
+ * Phases matter for Phase 4 (§7.3): pre-dTAO stake events name no coldkey,
+ * and pairing them with the coldkey's own Withdraw/Deposit needs the
+ * extrinsic index; block-initialization deposits are emissions, not
+ * extrinsic-driven flows.
  */
 export function decodeChainEventsForBlock(registry: TypeRegistry, eventsHex: string, blockNumber: number): DecodedChainEvents {
   // Numeric codecs (u64 below) interpret a hex *string* as a literal value to
@@ -102,12 +122,19 @@ export function decodeChainEventsForBlock(registry: TypeRegistry, eventsHex: str
   const bn = asBlockNumber(blockNumber);
   const balanceEvents: BalanceEvent[] = [];
   const stakeEvents: StakeEvent[] = [];
+  const phases: EventPhase[] = [];
 
   let eventIndex = 0;
   for (const record of records) {
-    const decoded = toDecodedEvent(
-      (record as unknown as { event: { section: string; method: string; data: unknown } }).event,
-    );
+    const r = record as unknown as {
+      event: { section: string; method: string; data: unknown };
+      phase: { type: EventPhase["phase"]; isApplyExtrinsic: boolean; asApplyExtrinsic: { toNumber(): number } };
+    };
+    phases.push({
+      phase: r.phase.type,
+      extrinsicIndex: r.phase.isApplyExtrinsic ? r.phase.asApplyExtrinsic.toNumber() : null,
+    });
+    const decoded = toDecodedEvent(r.event);
     if (decoded) {
       const balanceEvent = normalizeBalanceEvent(decoded, bn, eventIndex);
       if (balanceEvent) balanceEvents.push(balanceEvent);
@@ -116,7 +143,7 @@ export function decodeChainEventsForBlock(registry: TypeRegistry, eventsHex: str
     }
     eventIndex++;
   }
-  return { balanceEvents, stakeEvents };
+  return { balanceEvents, stakeEvents, phases };
 }
 
 /** Decodes one block's raw `System.Events` hex into normalized balance

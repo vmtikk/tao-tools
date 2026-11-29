@@ -1,12 +1,8 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { withDuckDb, DuckDbOpenError } from "../duckdb/session.js";
 import { resolveBronzeUri, silverDir } from "../paths.js";
-import { buildRegistry, decodeChainEventsForBlock, decodeTimestamp } from "./decodeEvents.js";
-import {
-  clearMaterializeSilverCheckpoint,
-  readMaterializeSilverCheckpoint,
-  writeMaterializeSilverCheckpoint,
-} from "./materializeSilverCheckpoint.js";
+import { buildRegistry, decodeChainEventsForBlock, decodeTimestamp, type EventPhase } from "./decodeEvents.js";
+import { clearMaterializeSilverCheckpoint, writeMaterializeSilverCheckpoint } from "./materializeSilverCheckpoint.js";
 import { appendSkippedBlock } from "./skippedBlocksLog.js";
 import type { TypeRegistry } from "@polkadot/types";
 import type { DuckDBConnection } from "@duckdb/node-api";
@@ -50,6 +46,47 @@ const BATCH_BLOCKS = 20_000;
  * flushToParquet's doc comment in materializeChainSilver for why this
  * can't just wait until the whole range finishes. */
 const PARQUET_FLUSH_INTERVAL_BATCHES = 20;
+
+/**
+ * Bump whenever a silver table's columns change. A resumable staging DB
+ * built under another version is discarded and the range redecoded from
+ * scratch, rather than resumed into a mix of old and new rows.
+ *
+ * - 1: the original transfers / balance_events / stake_events (2-field
+ *   pre-dTAO stake events only).
+ * - 2 (2026-11-29, Phase 4.0): `extrinsic_index` + `phase` on every table;
+ *   stake_events holds every era's stake events (coldkey, netuid, alpha,
+ *   fee, move destinations).
+ */
+export const SILVER_SCHEMA_VERSION = 2;
+
+const SILVER_TABLES_SQL = [
+  `CREATE TABLE IF NOT EXISTS transfers (
+     block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
+     from_coldkey VARCHAR, to_coldkey VARCHAR, amount_rao BIGINT,
+     extrinsic_index INTEGER, phase VARCHAR
+   );`,
+  `CREATE TABLE IF NOT EXISTS balance_events (
+     block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
+     kind VARCHAR, coldkey VARCHAR, amount_rao BIGINT,
+     extrinsic_index INTEGER, phase VARCHAR
+   );`,
+  `CREATE TABLE IF NOT EXISTS stake_events (
+     block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
+     kind VARCHAR, coldkey VARCHAR, hotkey VARCHAR, netuid INTEGER,
+     amount_rao BIGINT, alpha_amount UBIGINT, fee_rao BIGINT,
+     dest_coldkey VARCHAR, dest_hotkey VARCHAR, dest_netuid INTEGER,
+     extrinsic_index INTEGER, phase VARCHAR
+   );`,
+  // One row: how far this staging DB has decoded, under which schema. Written
+  // in the same transaction as each batch's rows, so it can never disagree
+  // with them (the JSON checkpoint is only a human-readable mirror).
+  `CREATE TABLE IF NOT EXISTS silver_progress (
+     from_block BIGINT, last_completed_batch_end BIGINT, schema_version INTEGER
+   );`,
+];
+
+const SILVER_DATA_TABLES = ["transfers", "balance_events", "stake_events"] as const;
 
 /**
  * bronze chain/events/*.parquet + chain/metadata/*.parquet -> silver
@@ -182,6 +219,14 @@ interface DecodedBlockRows {
 }
 
 /** Decodes one bronze block into SQL VALUES tuples for the three silver tables. Throws on decode failure. */
+function sqlString(v: string | null): string {
+  return v === null ? "NULL" : `'${escapeSqlLiteral(v)}'`;
+}
+
+function sqlValue(v: bigint | number | null): string {
+  return v === null ? "NULL" : String(v);
+}
+
 function decodeBlockRows(
   registry: TypeRegistry,
   blockNumber: number,
@@ -189,25 +234,31 @@ function decodeBlockRows(
   timestampHex: string | null,
 ): DecodedBlockRows {
   const timestampMs = decodeTimestamp(registry, timestampHex);
-  const { balanceEvents, stakeEvents } = decodeChainEventsForBlock(registry, eventsHex, blockNumber);
+  const { balanceEvents, stakeEvents, phases } = decodeChainEventsForBlock(registry, eventsHex, blockNumber);
+  const where = (eventIndex: number): string => {
+    const p: EventPhase | undefined = phases[eventIndex];
+    return `${sqlValue(p?.extrinsicIndex ?? null)}, ${sqlString(p?.phase ?? null)}`;
+  };
   const out: DecodedBlockRows = { transferValues: [], balanceEventValues: [], stakeEventValues: [] };
   for (const event of balanceEvents) {
     if (event.kind === "transfer") {
       out.transferValues.push(
         `(${blockNumber}, ${event.eventIndex}, ${timestampMs ?? "NULL"}, ` +
-          `'${escapeSqlLiteral(event.from)}', '${escapeSqlLiteral(event.to)}', ${event.amount})`,
+          `${sqlString(event.from)}, ${sqlString(event.to)}, ${event.amount}, ${where(event.eventIndex)})`,
       );
     } else {
       out.balanceEventValues.push(
         `(${blockNumber}, ${event.eventIndex}, ${timestampMs ?? "NULL"}, ` +
-          `'${event.kind}', '${escapeSqlLiteral(event.coldkey)}', ${event.amount})`,
+          `'${event.kind}', ${sqlString(event.coldkey)}, ${event.amount}, ${where(event.eventIndex)})`,
       );
     }
   }
-  for (const event of stakeEvents) {
+  for (const e of stakeEvents) {
     out.stakeEventValues.push(
-      `(${blockNumber}, ${event.eventIndex}, ${timestampMs ?? "NULL"}, ` +
-        `'${event.kind}', '${escapeSqlLiteral(event.hotkey)}', ${event.amount})`,
+      `(${blockNumber}, ${e.eventIndex}, ${timestampMs ?? "NULL"}, '${e.kind}', ` +
+        `${sqlString(e.coldkey)}, ${sqlString(e.hotkey)}, ${sqlValue(e.netuid)}, ${e.amount}, ` +
+        `${sqlValue(e.alpha)}, ${sqlValue(e.fee)}, ${sqlString(e.destColdkey)}, ${sqlString(e.destHotkey)}, ` +
+        `${sqlValue(e.destNetuid)}, ${where(e.eventIndex)})`,
     );
   }
   return out;
@@ -239,10 +290,36 @@ async function loadRegistries(connection: DuckDBConnection, metadataGlob: string
 }
 
 async function exportSilverParquet(connection: DuckDBConnection): Promise<void> {
-  for (const table of ["transfers", "balance_events", "stake_events"]) {
+  for (const table of SILVER_DATA_TABLES) {
     await connection.run(
       `COPY ${table} TO '${escapeSqlLiteral(`${silverDir()}/${table}.parquet`)}' (FORMAT PARQUET, COMPRESSION ZSTD);`,
     );
+  }
+}
+
+interface SilverProgress {
+  fromBlock: number;
+  lastCompletedBatchEnd: number;
+  schemaVersion: number;
+}
+
+/** The staging DB's own progress row, or null if it has none (empty or pre-v2 DB). */
+async function readSilverProgress(connection: DuckDBConnection): Promise<SilverProgress | null> {
+  const exists = await connection
+    .run("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = 'silver_progress';")
+    .then((r) => r.getRows());
+  if (Number(exists[0]?.[0] ?? 0) === 0) return null;
+  const rows = await connection
+    .run("SELECT from_block, last_completed_batch_end, schema_version FROM silver_progress;")
+    .then((r) => r.getRows());
+  const row = rows[0];
+  if (!row) return null;
+  return { fromBlock: Number(row[0]), lastCompletedBatchEnd: Number(row[1]), schemaVersion: Number(row[2]) };
+}
+
+async function dropSilverTables(connection: DuckDBConnection): Promise<void> {
+  for (const table of [...SILVER_DATA_TABLES, "silver_progress"]) {
+    await connection.run(`DROP TABLE IF EXISTS ${table};`);
   }
 }
 
@@ -277,24 +354,28 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
       const minBlock = rangeRows[0]?.[0] == null ? null : Number(rangeRows[0][0]);
       const maxBlock = rangeRows[0]?.[1] == null ? null : Number(rangeRows[0][1]);
 
-      await connection.run(`
-        CREATE TABLE IF NOT EXISTS transfers (
-          block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
-          from_coldkey VARCHAR, to_coldkey VARCHAR, amount_rao BIGINT
-        );
-      `);
-      await connection.run(`
-        CREATE TABLE IF NOT EXISTS balance_events (
-          block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
-          kind VARCHAR, coldkey VARCHAR, amount_rao BIGINT
-        );
-      `);
-      await connection.run(`
-        CREATE TABLE IF NOT EXISTS stake_events (
-          block_number BIGINT, event_index INTEGER, timestamp_ms BIGINT,
-          kind VARCHAR, hotkey VARCHAR, amount_rao BIGINT
-        );
-      `);
+      // Decide whether the staging DB can be resumed *before* creating
+      // anything: a DB from an older silver schema (or with data but no
+      // progress row) is discarded, never resumed into.
+      let progress: SilverProgress | null = null;
+      if (resumable && stagingDbExistedBeforeOpen) {
+        progress = await readSilverProgress(connection);
+        const usable =
+          progress !== null && progress.schemaVersion === SILVER_SCHEMA_VERSION && progress.fromBlock === minBlock;
+        if (!usable) {
+          console.warn(
+            `materializeChainSilver: staging DB at ${stagingDbPath} ` +
+              (progress === null
+                ? "has no progress record (built before silver schema v2, or empty)"
+                : `is from silver schema v${progress.schemaVersion} starting at block ${progress.fromBlock}`) +
+              ` — current is v${SILVER_SCHEMA_VERSION}. Discarding it and decoding the range from scratch.`,
+          );
+          await dropSilverTables(connection);
+          clearMaterializeSilverCheckpoint();
+          progress = null;
+        }
+      }
+      for (const sql of SILVER_TABLES_SQL) await connection.run(sql);
 
       const skippedBlocks: number[] = [];
 
@@ -329,8 +410,10 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
         if (resumable && !stagingDbExistedBeforeOpen) {
           clearMaterializeSilverCheckpoint();
         }
-        const checkpoint = resumable ? readMaterializeSilverCheckpoint(minBlock) : null;
-        const resumeFrom = checkpoint ? checkpoint.lastCompletedBatchEnd + 1 : minBlock;
+        // The staging DB's own progress row, not the JSON checkpoint: a hard
+        // power-off can leave the JSON NUL-filled (README, "Decoding bronze ->
+        // silver at full scale"), but the DB is transactional.
+        const resumeFrom = progress ? progress.lastCompletedBatchEnd + 1 : minBlock;
         let batchesSinceFlush = 0;
 
         // Makes resuming idempotent. A batch inserts transfers, then
@@ -349,7 +432,7 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
         // past the resume point can only be such a partial batch, so clear it
         // before redoing that batch.
         if (resumable) {
-          for (const table of ["transfers", "balance_events", "stake_events"]) {
+          for (const table of SILVER_DATA_TABLES) {
             await connection.run(`DELETE FROM ${table} WHERE block_number >= ${resumeFrom};`);
           }
         }
@@ -396,14 +479,28 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
             stakeEventValues.push(...decoded.stakeEventValues);
           }
 
-          if (transferValues.length > 0) {
-            await connection.run(`INSERT INTO transfers VALUES ${transferValues.join(",")};`);
-          }
-          if (balanceEventValues.length > 0) {
-            await connection.run(`INSERT INTO balance_events VALUES ${balanceEventValues.join(",")};`);
-          }
-          if (stakeEventValues.length > 0) {
-            await connection.run(`INSERT INTO stake_events VALUES ${stakeEventValues.join(",")};`);
+          // One transaction per batch: its rows and the progress row commit
+          // together or not at all, so a kill anywhere in here leaves the
+          // staging DB exactly at the previous batch boundary.
+          await connection.run("BEGIN TRANSACTION;");
+          try {
+            if (transferValues.length > 0) {
+              await connection.run(`INSERT INTO transfers VALUES ${transferValues.join(",")};`);
+            }
+            if (balanceEventValues.length > 0) {
+              await connection.run(`INSERT INTO balance_events VALUES ${balanceEventValues.join(",")};`);
+            }
+            if (stakeEventValues.length > 0) {
+              await connection.run(`INSERT INTO stake_events VALUES ${stakeEventValues.join(",")};`);
+            }
+            await connection.run("DELETE FROM silver_progress;");
+            await connection.run(
+              `INSERT INTO silver_progress VALUES (${minBlock}, ${batchEnd}, ${SILVER_SCHEMA_VERSION});`,
+            );
+            await connection.run("COMMIT;");
+          } catch (err) {
+            await connection.run("ROLLBACK;");
+            throw err;
           }
           // blockRows / transferValues / balanceEventValues / stakeEventValues
           // fall out of scope here — eligible for GC before the next batch
@@ -563,9 +660,13 @@ export async function repairUpgradeBlocks(): Promise<RepairUpgradeBlocksResult> 
       const minBlockRows = await connection
         .run(`SELECT MIN(block_number) FROM read_parquet('${escapeSqlLiteral(eventsGlob)}');`)
         .then((r) => r.getRows());
-      const checkpoint = readMaterializeSilverCheckpoint(Number(minBlockRows[0]?.[0]));
-      if (!checkpoint) {
-        throw new Error("No materialize-silver checkpoint matches this bronze — nothing decoded to repair.");
+      const checkpoint = await readSilverProgress(connection);
+      if (
+        !checkpoint ||
+        checkpoint.fromBlock !== Number(minBlockRows[0]?.[0]) ||
+        checkpoint.schemaVersion !== SILVER_SCHEMA_VERSION
+      ) {
+        throw new Error("The staging DB has no current-schema progress matching this bronze — nothing decoded to repair.");
       }
 
       const registryBySpecVersion = await loadRegistries(connection, metadataGlob);
@@ -623,7 +724,7 @@ export async function repairUpgradeBlocks(): Promise<RepairUpgradeBlocksResult> 
       const before = await snapshot();
       await connection.run("BEGIN TRANSACTION;");
       try {
-        for (const table of ["transfers", "balance_events", "stake_events"]) {
+        for (const table of SILVER_DATA_TABLES) {
           await connection.run(`DELETE FROM ${table} WHERE block_number IN (${inList});`);
         }
         const all = (pick: (d: DecodedBlockRows) => string[]) => [...decodedByBlock.values()].flatMap(pick);

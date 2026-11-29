@@ -29,8 +29,16 @@ function checkpointPath(): string {
 export function readMaterializeSilverCheckpoint(fromBlock: number): MaterializeSilverCheckpoint | null {
   const path = checkpointPath();
   if (!existsSync(path)) return null;
-  const parsed = JSON.parse(readFileSync(path, "utf-8")) as MaterializeSilverCheckpoint;
-  if (parsed.fromBlock !== fromBlock) return null;
+  // Only a human-readable mirror since silver schema v2 (the staging DB's
+  // silver_progress table is authoritative), so a corrupt file, e.g. the
+  // NUL bytes a hard power-off can leave, reads as "no checkpoint".
+  let parsed: MaterializeSilverCheckpoint;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf-8")) as MaterializeSilverCheckpoint;
+  } catch {
+    return null;
+  }
+  if (parsed?.fromBlock !== fromBlock) return null;
   return parsed;
 }
 

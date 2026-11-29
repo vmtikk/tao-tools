@@ -70,14 +70,30 @@ export function normalizeBalanceEvent(
   }
 }
 
+const STAKE_KINDS: Record<string, StakeEvent["kind"]> = {
+  StakeAdded: "stakeAdded",
+  StakeRemoved: "stakeRemoved",
+  StakeMoved: "stakeMoved",
+  StakeTransferred: "stakeTransferred",
+  StakeSwapped: "stakeSwapped",
+  StakeAndHotkeyTransferred: "stakeAndHotkeyTransferred",
+};
+
+function netuid(v: unknown): number {
+  return Number(v as bigint | number);
+}
+
 /**
- * Normalizes a decoded pre-dTAO `SubtensorModule::StakeAdded`/`StakeRemoved`
- * into a {@link StakeEvent}. See `types/chain.ts`'s `StakeAddedEvent` doc
- * comment for why this is hotkey-keyed, not coldkey-keyed. Returns null for
- * any other section/method, including the dTAO-era 6-field shape — the
- * decode layer (`decodeEvents.ts`) is what filters that out by field count,
- * this is just the second line of defense against a malformed 2-element
- * `data` slipping through.
+ * Normalizes a decoded `SubtensorModule` stake event into a
+ * {@link StakeEvent}, for every shape the chain has used (see that type's doc
+ * comment). Field layouts come from the runtime metadata in bronze, specs
+ * 101-497 (Phase 4.0).
+ *
+ * Returns null for non-stake methods. A stake method with a field count
+ * this doesn't know **throws**: until 2026-11-29 the dTAO-era 6-field shape
+ * was dropped silently here, and silver had no stake data for 4.2M blocks
+ * without anyone noticing. A throw makes the silver build skip and log the
+ * block (`skippedBlocksLog.ts`).
  */
 export function normalizeStakeEvent(
   evt: DecodedEvent,
@@ -85,16 +101,86 @@ export function normalizeStakeEvent(
   eventIndex: number,
 ): StakeEvent | null {
   if (evt.section !== "subtensormodule") return null;
+  const kind = STAKE_KINDS[evt.method];
+  if (!kind) return null;
+
+  const d = evt.data;
+  const base = {
+    kind,
+    blockNumber,
+    eventIndex,
+    alpha: null,
+    fee: null,
+    destColdkey: null,
+    destHotkey: null,
+    destNetuid: null,
+  };
+  const fail = (): never => {
+    throw new Error(`Unknown ${evt.method} shape: ${d.length} fields (block ${blockNumber}, event ${eventIndex})`);
+  };
 
   switch (evt.method) {
-    case "StakeAdded": {
-      const [hotkey, amount] = evt.data as [string, bigint];
-      return { kind: "stakeAdded", blockNumber, eventIndex, hotkey: asHotkey(hotkey), amount: asRao(amount) };
-    }
-    case "StakeRemoved": {
-      const [hotkey, amount] = evt.data as [string, bigint];
-      return { kind: "stakeRemoved", blockNumber, eventIndex, hotkey: asHotkey(hotkey), amount: asRao(amount) };
-    }
+    case "StakeAdded":
+    case "StakeRemoved":
+      if (d.length === 2) {
+        return { ...base, coldkey: null, hotkey: asHotkey(d[0] as string), netuid: null, amount: asRao(d[1] as bigint) };
+      }
+      if (d.length === 5 || d.length === 6) {
+        return {
+          ...base,
+          coldkey: asColdkey(d[0] as string),
+          hotkey: asHotkey(d[1] as string),
+          amount: asRao(d[2] as bigint),
+          alpha: d[3] as bigint,
+          netuid: netuid(d[4]),
+          fee: d.length === 6 ? asRao(d[5] as bigint) : null,
+        };
+      }
+      return fail();
+    case "StakeMoved":
+      if (d.length !== 6) return fail();
+      return {
+        ...base,
+        coldkey: asColdkey(d[0] as string),
+        hotkey: asHotkey(d[1] as string),
+        netuid: netuid(d[2]),
+        destHotkey: asHotkey(d[3] as string),
+        destNetuid: netuid(d[4]),
+        amount: asRao(d[5] as bigint),
+      };
+    case "StakeTransferred":
+      if (d.length !== 6) return fail();
+      return {
+        ...base,
+        coldkey: asColdkey(d[0] as string),
+        destColdkey: asColdkey(d[1] as string),
+        hotkey: asHotkey(d[2] as string),
+        netuid: netuid(d[3]),
+        destNetuid: netuid(d[4]),
+        amount: asRao(d[5] as bigint),
+      };
+    case "StakeSwapped":
+      if (d.length !== 5) return fail();
+      return {
+        ...base,
+        coldkey: asColdkey(d[0] as string),
+        hotkey: asHotkey(d[1] as string),
+        netuid: netuid(d[2]),
+        destNetuid: netuid(d[3]),
+        amount: asRao(d[4] as bigint),
+      };
+    case "StakeAndHotkeyTransferred":
+      if (d.length !== 7) return fail();
+      return {
+        ...base,
+        coldkey: asColdkey(d[0] as string),
+        destColdkey: asColdkey(d[1] as string),
+        hotkey: asHotkey(d[2] as string),
+        destHotkey: asHotkey(d[3] as string),
+        netuid: netuid(d[4]),
+        destNetuid: netuid(d[5]),
+        amount: asRao(d[6] as bigint),
+      };
     default:
       return null;
   }
