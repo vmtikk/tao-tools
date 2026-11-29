@@ -20,7 +20,7 @@ phase builds a layer that nothing above it consumes yet.
 | 1 — Prices and volume | ✅ Done, with the deviations recorded in §4.1 (no direct TAO/BTC market; chart 2 is an implied cross-rate). 1.5's live edge is `packages/web/lib/useLiveTicker.ts`. |
 | 2 — Chain index | ✅ Done. Bronze blocks 1–8,929,643 (2026-09-06), silver decoded (2026-09-08), reconciliation run for real and clean to within dust (2026-09-28). |
 | 3 — Chain metrics | ✅ Mostly done. Wallet-count series 1 and 3, exchange labels and exchange balances are built and no longer provisional (genesis seed, 2026-09-28). **Series 2 (stake > 0) not built** — see 3.1. |
-| 4 — Supply in profit | ⏳ **Next.** 4.0 spike done and cost-basis rules decided 2026-11-29 (Phase 4, §7.3). 4.1 is next. |
+| 4 — Supply in profit | ⏳ **Next.** 4.0 spike done and cost-basis rules decided 2026-11-29 (Phase 4, §7.3). 4.1 reducer done the same day. Stake decoding is next, then 4.2. |
 | 5 — Hardening | Not started. No nightly gold/export job, no CI, Blockmachine still on Pro. |
 
 **Deviations from this spec that are deliberate and stay** (mostly found for efficiency or
@@ -883,8 +883,14 @@ basis carried through staking, emissions at market price, genesis TAO at the fir
 price, no new price venues (chart starts 2024-04-11).
 
 **Next, in order:**
-1. **4.1:** the cost-basis reducer in `core` (pure, integer-ratio basis), tested under both
-   emission rules.
+1. ✅ **4.1, done 2026-11-29:** `packages/core/src/costBasis/costBasis.ts`, with 20 unit tests
+   in `costBasis.test.ts`, under both emission rules. It's chain-agnostic. Events are `acquire`
+   (transfer in, genesis seed), `emission`, `dispose`, `stake` and `unstake`, and the pipeline
+   maps silver rows onto them. Cost is an exact integer in cent·rao. Unstakes match against
+   principal first by default, or take an explicit `share` of the position (dTAO: alpha unstaked ÷
+   alpha held, clamped to 1). A negative liquid balance carries no cost, and refills before new
+   TAO is costed. Liquid balance is property-tested to equal the existing balance fold.
+   `supplyInProfit` counts a basis strictly below spot as in profit.
 2. **Stake decoding:** dTAO 6-field stake events plus extrinsic index/phase in silver, then a
    `chain:materialize-silver` rerun.
 3. **4.2:** `supply_in_profit_daily` and chart 5.
