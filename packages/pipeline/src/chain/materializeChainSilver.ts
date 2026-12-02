@@ -212,20 +212,50 @@ function bronzeBlocksQuery(eventsGlob: string, whereClause: string): string {
           ORDER BY block_number;`;
 }
 
+type SilverCell = string | number | bigint | null;
+type SilverRow = SilverCell[];
+type SilverDataTable = (typeof SILVER_DATA_TABLES)[number];
+
 interface DecodedBlockRows {
-  transferValues: string[];
-  balanceEventValues: string[];
-  stakeEventValues: string[];
+  transferValues: SilverRow[];
+  balanceEventValues: SilverRow[];
+  stakeEventValues: SilverRow[];
 }
 
-/** Decodes one bronze block into SQL VALUES tuples for the three silver tables. Throws on decode failure. */
-function sqlString(v: string | null): string {
-  return v === null ? "NULL" : `'${escapeSqlLiteral(v)}'`;
+/** Column kinds of each silver table, in SILVER_TABLES_SQL's column order. */
+const SILVER_COLUMN_KINDS: Record<SilverDataTable, readonly ("i64" | "i32" | "u64" | "str")[]> = {
+  transfers: ["i64", "i32", "i64", "str", "str", "i64", "i32", "str"],
+  balance_events: ["i64", "i32", "i64", "str", "str", "i64", "i32", "str"],
+  stake_events: ["i64", "i32", "i64", "str", "str", "str", "i32", "i64", "u64", "i64", "str", "str", "i32", "i32", "str"],
+};
+
+/**
+ * Appends rows through DuckDB's appender, inside whatever transaction the
+ * connection has open (a ROLLBACK discards them too). Found for real
+ * (2026-12-01): from spec 413 (~block 8.28M) blocks carry ~200 Transfer
+ * events each, ~300k silver rows per 1,000 blocks, and the former one-big
+ * `INSERT ... VALUES` string per batch took ~13 min per 3,000 blocks to parse,
+ * superlinearly. The appender takes well under a second for the same rows.
+ */
+async function appendSilverRows(connection: DuckDBConnection, table: SilverDataTable, rows: SilverRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  const kinds = SILVER_COLUMN_KINDS[table];
+  const appender = await connection.createAppender(table);
+  for (const row of rows) {
+    for (let i = 0; i < kinds.length; i++) {
+      const v = row[i];
+      if (v === null || v === undefined) appender.appendNull();
+      else if (kinds[i] === "str") appender.appendVarchar(String(v));
+      else if (kinds[i] === "i32") appender.appendInteger(Number(v));
+      else if (kinds[i] === "u64") appender.appendUBigInt(BigInt(v));
+      else appender.appendBigInt(BigInt(v));
+    }
+    appender.endRow();
+  }
+  appender.closeSync();
 }
 
-function sqlValue(v: bigint | number | null): string {
-  return v === null ? "NULL" : String(v);
-}
+/** Decodes one bronze block into rows for the three silver tables. Throws on decode failure. */
 
 function decodeBlockRows(
   registry: TypeRegistry,
@@ -235,31 +265,31 @@ function decodeBlockRows(
 ): DecodedBlockRows {
   const timestampMs = decodeTimestamp(registry, timestampHex);
   const { balanceEvents, stakeEvents, phases } = decodeChainEventsForBlock(registry, eventsHex, blockNumber);
-  const where = (eventIndex: number): string => {
+  const where = (eventIndex: number): SilverRow => {
     const p: EventPhase | undefined = phases[eventIndex];
-    return `${sqlValue(p?.extrinsicIndex ?? null)}, ${sqlString(p?.phase ?? null)}`;
+    return [p?.extrinsicIndex ?? null, p?.phase ?? null];
   };
   const out: DecodedBlockRows = { transferValues: [], balanceEventValues: [], stakeEventValues: [] };
   for (const event of balanceEvents) {
     if (event.kind === "transfer") {
-      out.transferValues.push(
-        `(${blockNumber}, ${event.eventIndex}, ${timestampMs ?? "NULL"}, ` +
-          `${sqlString(event.from)}, ${sqlString(event.to)}, ${event.amount}, ${where(event.eventIndex)})`,
-      );
+      out.transferValues.push([
+        blockNumber, event.eventIndex, timestampMs ?? null,
+        event.from, event.to, event.amount, ...where(event.eventIndex),
+      ]);
     } else {
-      out.balanceEventValues.push(
-        `(${blockNumber}, ${event.eventIndex}, ${timestampMs ?? "NULL"}, ` +
-          `'${event.kind}', ${sqlString(event.coldkey)}, ${event.amount}, ${where(event.eventIndex)})`,
-      );
+      out.balanceEventValues.push([
+        blockNumber, event.eventIndex, timestampMs ?? null,
+        event.kind, event.coldkey, event.amount, ...where(event.eventIndex),
+      ]);
     }
   }
   for (const e of stakeEvents) {
-    out.stakeEventValues.push(
-      `(${blockNumber}, ${e.eventIndex}, ${timestampMs ?? "NULL"}, '${e.kind}', ` +
-        `${sqlString(e.coldkey)}, ${sqlString(e.hotkey)}, ${sqlValue(e.netuid)}, ${e.amount}, ` +
-        `${sqlValue(e.alpha)}, ${sqlValue(e.fee)}, ${sqlString(e.destColdkey)}, ${sqlString(e.destHotkey)}, ` +
-        `${sqlValue(e.destNetuid)}, ${where(e.eventIndex)})`,
-    );
+    out.stakeEventValues.push([
+      blockNumber, e.eventIndex, timestampMs ?? null, e.kind,
+      e.coldkey, e.hotkey, e.netuid, e.amount,
+      e.alpha, e.fee, e.destColdkey, e.destHotkey,
+      e.destNetuid, ...where(e.eventIndex),
+    ]);
   }
   return out;
 }
@@ -452,9 +482,9 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
             .run(bronzeBlocksQuery(eventsGlob, `block_number BETWEEN ${batchStart} AND ${batchEnd}`))
             .then((r) => r.getRows());
 
-          const transferValues: string[] = [];
-          const balanceEventValues: string[] = [];
-          const stakeEventValues: string[] = [];
+          const transferValues: SilverRow[] = [];
+          const balanceEventValues: SilverRow[] = [];
+          const stakeEventValues: SilverRow[] = [];
 
           for (const row of blockRows) {
             const blockNumber = Number(row[0]);
@@ -474,9 +504,9 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
               skippedBlocks.push(blockNumber);
               continue;
             }
-            transferValues.push(...decoded.transferValues);
-            balanceEventValues.push(...decoded.balanceEventValues);
-            stakeEventValues.push(...decoded.stakeEventValues);
+            for (const r of decoded.transferValues) transferValues.push(r);
+            for (const r of decoded.balanceEventValues) balanceEventValues.push(r);
+            for (const r of decoded.stakeEventValues) stakeEventValues.push(r);
           }
 
           // One transaction per batch: its rows and the progress row commit
@@ -484,15 +514,9 @@ export async function materializeChainSilver(opts: MaterializeChainSilverOptions
           // staging DB exactly at the previous batch boundary.
           await connection.run("BEGIN TRANSACTION;");
           try {
-            if (transferValues.length > 0) {
-              await connection.run(`INSERT INTO transfers VALUES ${transferValues.join(",")};`);
-            }
-            if (balanceEventValues.length > 0) {
-              await connection.run(`INSERT INTO balance_events VALUES ${balanceEventValues.join(",")};`);
-            }
-            if (stakeEventValues.length > 0) {
-              await connection.run(`INSERT INTO stake_events VALUES ${stakeEventValues.join(",")};`);
-            }
+            await appendSilverRows(connection, "transfers", transferValues);
+            await appendSilverRows(connection, "balance_events", balanceEventValues);
+            await appendSilverRows(connection, "stake_events", stakeEventValues);
             await connection.run("DELETE FROM silver_progress;");
             await connection.run(
               `INSERT INTO silver_progress VALUES (${minBlock}, ${batchEnd}, ${SILVER_SCHEMA_VERSION});`,
@@ -727,15 +751,10 @@ export async function repairUpgradeBlocks(): Promise<RepairUpgradeBlocksResult> 
         for (const table of SILVER_DATA_TABLES) {
           await connection.run(`DELETE FROM ${table} WHERE block_number IN (${inList});`);
         }
-        const all = (pick: (d: DecodedBlockRows) => string[]) => [...decodedByBlock.values()].flatMap(pick);
-        const inserts: [string, string[]][] = [
-          ["transfers", all((d) => d.transferValues)],
-          ["balance_events", all((d) => d.balanceEventValues)],
-          ["stake_events", all((d) => d.stakeEventValues)],
-        ];
-        for (const [table, values] of inserts) {
-          if (values.length > 0) await connection.run(`INSERT INTO ${table} VALUES ${values.join(",")};`);
-        }
+        const all = (pick: (d: DecodedBlockRows) => SilverRow[]) => [...decodedByBlock.values()].flatMap(pick);
+        await appendSilverRows(connection, "transfers", all((d) => d.transferValues));
+        await appendSilverRows(connection, "balance_events", all((d) => d.balanceEventValues));
+        await appendSilverRows(connection, "stake_events", all((d) => d.stakeEventValues));
         await connection.run("COMMIT;");
       } catch (err) {
         await connection.run("ROLLBACK;");

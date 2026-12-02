@@ -76,7 +76,10 @@ export async function writeOhlcBronze(opts: WriteBronzeOptions): Promise<WriteBr
   }
 
   const stagingFile = join(tmpdir(), `tao-price-bronze-stage-${randomUUID()}.ndjson`);
-  const tempDestination = `${destination}.tmp-${randomUUID()}`;
+  // Local: write beside the file, then rename over it (atomic). R2: an object
+  // PUT is already atomic, and fs.renameSync can't reach s3:// (found for real
+  // 2026-12-02: the first backfill against R2 bronze died on that rename).
+  const tempDestination = isRemote ? destination : `${destination}.tmp-${randomUUID()}`;
   try {
     const ndjson = opts.rows
       .map((row) => JSON.stringify(toSnakeCaseRow(row)))
@@ -130,10 +133,10 @@ export async function writeOhlcBronze(opts: WriteBronzeOptions): Promise<WriteBr
       instance.closeSync();
     }
 
-    renameSync(tempDestination, destination);
+    if (!isRemote) renameSync(tempDestination, destination);
     return { destination, rowCount };
   } finally {
     rmSync(stagingFile, { force: true });
-    rmSync(tempDestination, { force: true });
+    if (!isRemote) rmSync(tempDestination, { force: true });
   }
 }

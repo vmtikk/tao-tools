@@ -69,7 +69,7 @@ async function main(): Promise<void> {
           const totalBlocks = maxBlock - minBlock + 1;
           const pct = ((doneBlocks / totalBlocks) * 100).toFixed(1);
           console.log(
-            `  batch ${batchStart}-${batchEnd}: ${doneBlocks}/${totalBlocks} blocks (${pct}%), ${(elapsedMs / 1000).toFixed(0)}s elapsed`,
+            `  batch ${batchStart}-${batchEnd}: ${doneBlocks}/${totalBlocks} blocks (${pct}%), ${(elapsedMs / 1000).toFixed(0)}s elapsed, heap ${(process.memoryUsage().heapUsed / 2 ** 20).toFixed(0)}MB`,
           );
         },
       });
