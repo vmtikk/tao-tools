@@ -12,6 +12,7 @@ export default function HomePage() {
   const transferCountSeries = gold.series.find((s) => s.metric === "transfer_count_daily");
   const protocolTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_protocol_daily");
   const dustTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_dust_daily");
+  const supplyInProfitSeries = gold.series.find((s) => s.metric === "supply_in_profit_daily");
 
   return (
     <main>
@@ -65,6 +66,29 @@ export default function HomePage() {
             series jump every time a new venue came online rather than reflecting real activity
             change. Undercounts vs. aggregators, but every point is comparable to every other
             (tao-analytics-plan.md §4.1).
+          </p>
+        </div>
+      </section>
+
+      <section className="chart-section">
+        <h2>Supply in profit (estimated cost basis)</h2>
+        <p className="section-subtitle">
+          Percent of TAO held by coldkeys whose estimated average cost basis is below that day&apos;s close.
+          {supplyInProfitSeries ? ` Metric v${supplyInProfitSeries.version}.` : ""}
+        </p>
+        <div className="chart-card">
+          <PriceChart
+            points={supplyInProfitSeries?.points ?? []}
+            unit="percent"
+            ariaLabel="Percent of supply in profit line chart"
+          />
+          <p className="caveat">
+            <strong>An estimate, not MVRV.</strong> Bittensor tracks balances, not individual coins, so
+            each coldkey gets one running weighted-average basis: TAO received is priced at the composite
+            when it arrived, and staked TAO keeps its basis until unstaked. Supply is free balance plus
+            staked principal, excluding protocol (pallet) accounts. Everything received before 2024-04-11,
+            genesis balances included, is priced at the 2024-04-11 composite, the first we have. Staking
+            rewards count once unstaked, at that day&apos;s price (tao-analytics-plan.md §7.3).
           </p>
         </div>
       </section>

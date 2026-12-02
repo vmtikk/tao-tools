@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   averageBasisCents,
   foldCostBasis,
+  holding,
   supplyInProfit,
   type CostBasisEvent,
   type CostBasisState,
@@ -30,24 +31,36 @@ const emission = (coldkey: Coldkey, tao: bigint, dollars: number): CostBasisEven
   priceCents: usd(dollars),
 });
 const dispose = (coldkey: Coldkey, tao: bigint): CostBasisEvent => ({ kind: "dispose", coldkey, amount: asRao(tao * TAO) });
-const stake = (coldkey: Coldkey, tao: bigint): CostBasisEvent => ({
+const stake = (coldkey: Coldkey, tao: bigint, alpha?: bigint): CostBasisEvent => ({
   kind: "stake",
   coldkey,
   stakeKey: VALIDATOR,
   amount: asRao(tao * TAO),
+  ...(alpha !== undefined ? { alpha } : {}),
 });
-const unstake = (
-  coldkey: Coldkey,
-  tao: bigint,
-  dollars: number,
-  share?: { numerator: bigint; denominator: bigint },
-): CostBasisEvent => ({
+const unstake = (coldkey: Coldkey, tao: bigint, dollars: number, alpha?: bigint): CostBasisEvent => ({
   kind: "unstake",
   coldkey,
   stakeKey: VALIDATOR,
   amount: asRao(tao * TAO),
   priceCents: usd(dollars),
-  ...(share ? { share } : {}),
+  ...(alpha !== undefined ? { alpha } : {}),
+});
+const move = (
+  coldkey: Coldkey,
+  tao: bigint,
+  to: { coldkey: Coldkey; stakeKey: string; tao: bigint; alpha?: bigint },
+  alpha?: bigint,
+): CostBasisEvent => ({
+  kind: "moveStake",
+  coldkey,
+  stakeKey: VALIDATOR,
+  amount: asRao(tao * TAO),
+  ...(alpha !== undefined ? { alpha } : {}),
+  toColdkey: to.coldkey,
+  toStakeKey: to.stakeKey,
+  toAmount: asRao(to.tao * TAO),
+  ...(to.alpha !== undefined ? { toAlpha: to.alpha } : {}),
 });
 
 const fold = (events: CostBasisEvent[], rule: EmissionBasisRule = "market", initial?: CostBasisState) =>
@@ -151,12 +164,8 @@ describe("cost basis: staking carries basis", () => {
     expect(averageBasisCents(state.get(ALICE)!)).toBe(0n);
   });
 
-  it("share: getting less TAO back than was staked keeps the cost, raising the basis", () => {
-    const state = fold([
-      acquire(ALICE, 10n, 100),
-      stake(ALICE, 10n),
-      unstake(ALICE, 8n, 90, { numerator: 1n, denominator: 1n }),
-    ]);
+  it("alpha: getting less TAO back than was staked keeps the cost, raising the basis", () => {
+    const state = fold([acquire(ALICE, 10n, 100), stake(ALICE, 10n, 50n), unstake(ALICE, 8n, 90, 50n)]);
     const position = state.get(ALICE)!;
     expect(position.liquid).toBe(asRao(8n * TAO));
     expect(position.stakes.size).toBe(0);
@@ -165,30 +174,74 @@ describe("cost basis: staking carries basis", () => {
     expect(supplyInProfit(state, usd(120)).inProfit).toBe(asRao(0n));
   });
 
-  it("share: a half-position unstake that returns more than half the principal books the excess as reward", () => {
+  it("alpha: unstaking half the alpha takes half the position; TAO beyond that principal is a reward", () => {
     const state = fold(
-      [acquire(ALICE, 10n, 100), stake(ALICE, 10n), unstake(ALICE, 6n, 200, { numerator: 1n, denominator: 2n })],
+      [acquire(ALICE, 10n, 100), stake(ALICE, 10n, 100n), unstake(ALICE, 6n, 200, 50n)],
       "market",
     );
     const position = state.get(ALICE)!;
-    expect(position.stakes.get(VALIDATOR)!.principal).toBe(asRao(5n * TAO));
+    expect(position.stakes.get(VALIDATOR)).toEqual({ principal: asRao(5n * TAO), cost: 5n * TAO * 10_000n, alpha: 50n });
     // Liquid: 5 TAO at $100 carried + 1 TAO reward at $200 = $700 / 6.
     expect(position.liquid).toBe(asRao(6n * TAO));
     expect(averageBasisCents({ ...position, stakes: new Map() })).toBe(11_666n);
   });
 
-  it("share above 1 is clamped to the whole position", () => {
+  it("alpha: more alpha out than tracked (accrued rewards) is clamped to the whole position", () => {
+    const state = fold([acquire(ALICE, 10n, 100), stake(ALICE, 10n, 100n), unstake(ALICE, 13n, 100, 150n)]);
+    expect(state.get(ALICE)!.stakes.size).toBe(0);
+    expect(state.get(ALICE)!.liquid).toBe(asRao(13n * TAO));
+  });
+
+  it("alpha: falls back to principal-first when the position tracks no alpha", () => {
+    const state = fold([acquire(ALICE, 10n, 100), stake(ALICE, 10n), unstake(ALICE, 4n, 400, 999n)]);
+    expect(state.get(ALICE)!.stakes.get(VALIDATOR)!.principal).toBe(asRao(6n * TAO));
+  });
+
+  it("rejects negative alpha", () => {
+    expect(() => fold([acquire(ALICE, 1n, 1), stake(ALICE, 1n, 5n), unstake(ALICE, 1n, 1, -1n)])).toThrow(RangeError);
+  });
+});
+
+describe("cost basis: stake moves", () => {
+  it("a move between subnets carries principal and cost, and leaves liquid alone", () => {
+    const state = fold([
+      acquire(ALICE, 10n, 100),
+      stake(ALICE, 10n, 100n),
+      move(ALICE, 10n, { coldkey: ALICE, stakeKey: "14", tao: 10n, alpha: 300n }, 100n),
+    ]);
+    const position = state.get(ALICE)!;
+    expect(position.liquid).toBe(asRao(0n));
+    expect([...position.stakes.keys()]).toEqual(["14"]);
+    expect(position.stakes.get("14")).toEqual({ principal: asRao(10n * TAO), cost: 10n * TAO * 10_000n, alpha: 300n });
+  });
+
+  it("a transfer to another coldkey moves the basis with it", () => {
     const state = fold([
       acquire(ALICE, 10n, 100),
       stake(ALICE, 10n),
-      unstake(ALICE, 10n, 100, { numerator: 3n, denominator: 2n }),
+      move(ALICE, 4n, { coldkey: BOB, stakeKey: VALIDATOR, tao: 4n }),
+      unstake(BOB, 4n, 900),
     ]);
-    expect(state.get(ALICE)!.stakes.size).toBe(0);
-    expect(state.get(ALICE)!.liquid).toBe(asRao(10n * TAO));
+    expect(state.get(ALICE)!.stakes.get(VALIDATOR)!.principal).toBe(asRao(6n * TAO));
+    expect(averageBasisCents(state.get(ALICE)!)).toBe(10_000n);
+    // Bob's 4 TAO come out at Alice's $100, not at the $900 unstake price.
+    expect(state.get(BOB)!.liquid).toBe(asRao(4n * TAO));
+    expect(averageBasisCents(state.get(BOB)!)).toBe(10_000n);
   });
 
-  it("rejects a share with a non-positive denominator", () => {
-    expect(() => fold([unstake(ALICE, 1n, 1, { numerator: 1n, denominator: 0n })])).toThrow(RangeError);
+  it("fewer TAO arriving than left keeps the cost on fewer TAO", () => {
+    const state = fold([
+      acquire(ALICE, 10n, 100),
+      stake(ALICE, 10n),
+      move(ALICE, 10n, { coldkey: ALICE, stakeKey: "7", tao: 8n }),
+    ]);
+    expect(averageBasisCents(state.get(ALICE)!)).toBe(12_500n);
+  });
+
+  it("moving stake with no tracked principal moves nothing", () => {
+    const state = fold([move(ALICE, 3n, { coldkey: BOB, stakeKey: "1", tao: 3n })]);
+    expect(holding(state.get(ALICE)!)).toBe(0n);
+    expect(holding(state.get(BOB)!)).toBe(0n);
   });
 });
 

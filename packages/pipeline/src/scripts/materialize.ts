@@ -3,6 +3,7 @@ import { materializeSilverOhlcv } from "../silver/materializeOhlcv.js";
 import { materializeSilverGoogleTrends } from "../silver/materializeGoogleTrends.js";
 import { materializeSilverAccountSnapshots } from "../silver/materializeAccountSnapshots.js";
 import { materializeGold } from "../gold/materialize.js";
+import { materializeCostBasis } from "../costBasis/materializeCostBasis.js";
 
 async function main(): Promise<void> {
   // Without this, BRONZE_URI/R2 credentials are only picked up if the shell
@@ -28,6 +29,15 @@ async function main(): Promise<void> {
     console.log(`Silver: ${snapshotsSilver.rowCount} rows -> ${snapshotsSilver.destination}`);
   } else {
     console.log("Silver: no account-snapshot bronze found yet, skipping (run `chain:snapshot-accounts` first)");
+  }
+
+  const costBasis = await materializeCostBasis();
+  if (!costBasis) {
+    console.log("Silver: no chain silver yet, skipping the cost-basis fold");
+  } else if (costBasis.skipped) {
+    console.log(`Silver: cost basis unchanged, kept ${costBasis.destination}`);
+  } else {
+    console.log(`Silver: ${costBasis.rowCount} cost-basis days -> ${costBasis.destination}`);
   }
 
   const gold = await materializeGold();

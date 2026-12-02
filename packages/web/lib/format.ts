@@ -22,6 +22,10 @@ export function formatUsdCompact(value: number): string {
   return `${sign}$${trimmed}${suffix}`;
 }
 
+export function formatPercent(value: number): string {
+  return `${value.toFixed(1)}%`;
+}
+
 export function formatBtc(value: number): string {
   return `${value.toFixed(6)} BTC`;
 }

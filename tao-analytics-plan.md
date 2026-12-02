@@ -20,7 +20,7 @@ phase builds a layer that nothing above it consumes yet.
 | 1 — Prices and volume | ✅ Done, with the deviations recorded in §4.1 (no direct TAO/BTC market; chart 2 is an implied cross-rate). 1.5's live edge is `packages/web/lib/useLiveTicker.ts`. |
 | 2 — Chain index | ✅ Done. Bronze blocks 1–8,929,643 (2026-09-06), silver decoded (2026-09-08), reconciliation run for real and clean to within dust (2026-09-28). |
 | 3 — Chain metrics | ✅ Mostly done. Wallet-count series 1 and 3, exchange labels and exchange balances are built and no longer provisional (genesis seed, 2026-09-28). **Series 2 (stake > 0) not built** — see 3.1. |
-| 4 — Supply in profit | ⏳ **Next.** 4.0 spike done and cost-basis rules decided 2026-11-29 (Phase 4, §7.3). 4.1 reducer done the same day. Stake decoding is next, then 4.2. |
+| 4 — Supply in profit | ⏳ **Code done 2026-12-01, full run pending.** 4.0 spike and cost-basis rules 2026-11-29, 4.1 reducer the same day, stake decoding (silver v2) and 4.2 (`supply_in_profit_daily`, chart 5) 2026-12-01. Silver v2 rebuilt to block 9,632,878 and checked against v1 2026-12-02; full fold run the same day. |
 | 5 — Hardening | Not started. No nightly gold/export job, no CI, Blockmachine still on Pro. |
 
 **Deviations from this spec that are deliberate and stay** (mostly found for efficiency or
@@ -903,7 +903,49 @@ price, no new price venues (chart starts 2024-04-11).
 
    The rerun now resumes from progress committed inside the staging DB, so stopping mid-run
    (Ctrl+C, shutdown, even a hard power-off) is safe.
-3. **4.2:** `supply_in_profit_daily` and chart 5.
+3. **4.2: code done 2026-12-01, tested on the partial silver (blocks to 5,805,000).**
+   - `core/src/costBasis/fromChain.ts` maps one block's silver rows to reducer events (pure,
+     unit-tested on the real shapes, plus a contract test decoding every recorded real block).
+     Rows are grouped per extrinsic. A stake event takes its free-balance leg (Withdraw/Deposit,
+     or a Transfer with a subnet pallet account): the leg is a `stake`/`unstake`, and any fee in
+     it a `dispose`. Removed + Added with no leg is a `moveStake` (1:1, many-to-one for
+     unstake-all into root, one-to-many; a lone Removed with only a StakeMoved/StakeSwapped marker
+     takes the marker's destination). Leftover Withdraw/Deposit net per coldkey, so a later
+     runtime's fee-then-refund is one disposal. Deposits outside extrinsics and payouts from a
+     pallet account are `emission`.
+   - Found on real data: the 5-field dTAO `StakeAdded` has no fee field, but its Withdraw still
+     includes a 50,000 rao fee, so it's matched within 0.001 TAO by the same coldkey. Before that
+     fix 2.2M of 11M stake events went unmatched and supply dropped ~1M TAO right after dTAO;
+     after it, 15 unmatched out of 9.8M.
+   - Reducer additions: stake buckets are per coldkey and subnet (not hotkey), track alpha, and
+     a dTAO unstake takes the alpha share of the position; `moveStake` carries basis between
+     buckets and coldkeys.
+   - `pipeline/src/costBasis/materializeCostBasis.ts` folds silver in 5,000-block reads into
+     `silver/cost_basis_daily.parquet` (one row per priced day: spot, TAO in profit, TAO held,
+     holders), reading `emission_basis` from the registry entry. Inflows are priced at the
+     1-minute composite at or before the block. It runs inside `pipeline:materialize` before
+     gold and skips itself when its inputs and parameters are unchanged;
+     `chain:materialize-cost-basis` forces a rebuild. ~15 min for 5.8M blocks, heap under 600MB.
+   - `supply_in_profit_daily` v1 in the registry, chart 5 on the page with the §7.3 caveats.
+   - Trial result to 2025-06-18: 0% in profit on 2024-04-11 (everything earlier shares that day's
+     $623 price), ~30-50% at mid-2025 prices, supply 6.4M -> 9.4M TAO.
+   - **Full run 2026-12-02.** Silver v2 to block 9,632,878 (2026-12-02): transfers and balance
+     events identical to v1 (rows and rao sums) up to v1's end at 9,164,468, no duplicate
+     (block, event) keys, no new skipped blocks; 110.1M transfers, 332.6M balance events, 37.5M
+     stake events. From spec 413 (~8.28M, 2026-05-28) blocks carry ~200 Transfers each; the
+     silver batch `INSERT ... VALUES` string then took ~13 min per 3,000 blocks to parse, so
+     silver now stages rows through DuckDB's appender (same per-batch transaction), ~70 s.
+   - The first full fold left 36,585 stake events unmatched, all after ~8.1M, from two newer
+     shapes now mapped: (1) transaction fees paid from stake, a fee-sized `StakeRemoved` with no
+     leg of its own whose TAO goes to the author as a Deposit (~8.1M), a pool Transfer (~8.28M)
+     or a pool Withdraw (~8.9M), mapped to `unstake` + `dispose`; (2) subnet 24 keeping about half
+     of each stake from ~9.55M (2026-11-13), where the coldkey's one larger pool Transfer is the
+     leg and the excess is a disposal like a fee. A 5,000-in-100,000 block sample after that
+     finds a handful left.
+   - Minute prices had stopped at 2026-09-10; the price backfill against R2 bronze then died on
+     a local `renameSync` of its temp file (the writer now writes straight to the object on R2,
+     an atomic PUT). One stray `prices/binance/BTCUSDT/2026-09.parquet.tmp-...` object may remain
+     in R2; the `*.parquet` globs don't read it.
 
 ### Phase 5 — Hardening
 

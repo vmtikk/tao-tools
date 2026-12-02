@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import type { GoldSeriesPoint } from "@tao-tools/core";
 import { niceTicks } from "../lib/niceTicks";
 import { arrayMax, arrayMin } from "../lib/arrayExtent";
-import { formatBtc, formatDay, formatUsd } from "../lib/format";
+import { formatBtc, formatDay, formatPercent, formatUsd } from "../lib/format";
 
 const WIDTH = 960;
 const HEIGHT = 360;
@@ -21,7 +21,7 @@ export interface PriceChartProps {
    * a function prop can't cross the server/client component boundary
    * (page.tsx renders this from a Server Component), so the choice has to
    * stay a serializable string. */
-  unit?: "usd" | "btc";
+  unit?: "usd" | "btc" | "percent";
   ariaLabel?: string;
   /** Rightmost-pixel live edge (tao-analytics-plan.md §9, §10) — rendered as
    * a distinct pulsing marker past the static series, never folded into the
@@ -30,7 +30,7 @@ export interface PriceChartProps {
 }
 
 export function PriceChart({ points, unit = "usd", ariaLabel = "Price line chart", livePoint = null }: PriceChartProps) {
-  const valueFormatter = unit === "btc" ? formatBtc : formatUsd;
+  const valueFormatter = unit === "btc" ? formatBtc : unit === "percent" ? formatPercent : formatUsd;
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
 

@@ -27,12 +27,6 @@ import type { Coldkey, Rao, UsdCents } from "../types/brands.js";
 /** Basis of newly emitted TAO and of staking rewards. `market` = the day's price. */
 export type EmissionBasisRule = "market" | "zero";
 
-/** A fraction of a stake position, e.g. alpha unstaked ÷ alpha held (dTAO era). */
-export interface StakeShare {
-  numerator: bigint;
-  denominator: bigint;
-}
-
 export type CostBasisEvent =
   /** TAO received from another holder, or a genesis balance. Cost = amount × price. */
   | { kind: "acquire"; coldkey: Coldkey; amount: Rao; priceCents: UsdCents }
@@ -40,21 +34,38 @@ export type CostBasisEvent =
   | { kind: "emission"; coldkey: Coldkey; amount: Rao; priceCents: UsdCents }
   /** TAO leaving the holder (sent, fees, dust reaped). The average basis is unchanged. */
   | { kind: "dispose"; coldkey: Coldkey; amount: Rao }
-  /** Liquid TAO moved into stake under `stakeKey` (e.g. `hotkey|netuid`), carrying its basis. */
-  | { kind: "stake"; coldkey: Coldkey; stakeKey: string; amount: Rao }
   /**
-   * TAO returned from stake. Without `share`, the return is matched against
-   * principal first and any excess is a reward. With `share`, that fraction of
-   * the position comes back with its cost, whatever TAO amount it fetched.
-   * Fewer TAO back = the same cost on fewer TAO = a higher basis.
+   * Liquid TAO moved into stake under `stakeKey` (e.g. the netuid), carrying
+   * its basis. `alpha` is the subnet alpha the stake bought (dTAO era), which
+   * later unstakes measure their share of the position against.
+   */
+  | { kind: "stake"; coldkey: Coldkey; stakeKey: string; amount: Rao; alpha?: bigint }
+  /**
+   * TAO returned from stake. With `alpha`, and alpha tracked on the position,
+   * the share alpha-out ÷ alpha-held (clamped to 1) of the position comes
+   * back with its cost, whatever TAO amount it fetched: fewer TAO back = the
+   * same cost on fewer TAO = a higher basis. Otherwise the return is matched
+   * against principal first. Either way, TAO beyond the principal returned
+   * is a reward.
+   */
+  | { kind: "unstake"; coldkey: Coldkey; stakeKey: string; amount: Rao; priceCents: UsdCents; alpha?: bigint }
+  /**
+   * Stake moved between positions without passing through free balance (a
+   * subnet swap, a hotkey move, or a transfer to another coldkey). The part
+   * of the source position that leaves (measured like an unstake) carries its
+   * cost to the destination. `toAmount` is the TAO that arrived; if it is
+   * less than the principal that left, the cost sits on fewer TAO.
    */
   | {
-      kind: "unstake";
+      kind: "moveStake";
       coldkey: Coldkey;
       stakeKey: string;
       amount: Rao;
-      priceCents: UsdCents;
-      share?: StakeShare;
+      alpha?: bigint;
+      toColdkey: Coldkey;
+      toStakeKey: string;
+      toAmount: Rao;
+      toAlpha?: bigint;
     };
 
 export interface StakePosition {
@@ -62,6 +73,8 @@ export interface StakePosition {
   readonly principal: Rao;
   /** Cent·rao of cost carried by the principal. */
   readonly cost: bigint;
+  /** Alpha bought by the tracked stakes (dTAO era), net of what unstakes took out. 0 if unknown. */
+  readonly alpha: bigint;
 }
 
 export interface CostBasisPosition {
@@ -119,7 +132,83 @@ function rewardPrice(rule: EmissionBasisRule, priceCents: UsdCents): bigint {
   return rule === "market" ? BigInt(priceCents) : 0n;
 }
 
-/** Applies one event to one coldkey's position, returning a new position. */
+const NO_STAKE: StakePosition = { principal: asRao(0n), cost: 0n, alpha: 0n };
+
+/**
+ * Takes the part of a stake position that `amount` TAO / `alpha` alpha
+ * leaving it represents. Returns the updated position plus the principal and
+ * cost that left.
+ */
+function takeStake(
+  position: CostBasisPosition,
+  stakeKey: string,
+  amount: bigint,
+  alpha: bigint | undefined,
+): [CostBasisPosition, bigint, bigint] {
+  if (alpha !== undefined && alpha < 0n) throw new RangeError(`Unstaked alpha must be non-negative, got ${alpha}`);
+  const existing = position.stakes.get(stakeKey) ?? NO_STAKE;
+  let principalOut: bigint;
+  let costOut: bigint;
+  let alphaOut = 0n;
+  if (alpha !== undefined && existing.alpha > 0n) {
+    alphaOut = min(alpha, existing.alpha);
+    principalOut = (existing.principal * alphaOut) / existing.alpha;
+    costOut = proRata(existing.cost, alphaOut, existing.alpha);
+  } else {
+    principalOut = min(amount, existing.principal);
+    costOut = proRata(existing.cost, principalOut, existing.principal);
+  }
+  if (principalOut === 0n && alphaOut === 0n) return [position, 0n, 0n];
+
+  const stakes = new Map(position.stakes);
+  const principalLeft = existing.principal - principalOut;
+  if (principalLeft > 0n) {
+    stakes.set(stakeKey, {
+      principal: asRao(principalLeft),
+      cost: existing.cost - costOut,
+      alpha: existing.alpha - alphaOut,
+    });
+  } else {
+    stakes.delete(stakeKey);
+  }
+  return [{ ...position, stakes }, principalOut, costOut];
+}
+
+function putStake(
+  position: CostBasisPosition,
+  stakeKey: string,
+  principal: bigint,
+  cost: bigint,
+  alpha: bigint,
+): CostBasisPosition {
+  if (principal <= 0n) return position;
+  const existing = position.stakes.get(stakeKey) ?? NO_STAKE;
+  const stakes = new Map(position.stakes);
+  stakes.set(stakeKey, {
+    principal: asRao(existing.principal + principal),
+    cost: existing.cost + cost,
+    alpha: existing.alpha + alpha,
+  });
+  return { ...position, stakes };
+}
+
+type MoveStakeEvent = Extract<CostBasisEvent, { kind: "moveStake" }>;
+
+/**
+ * Credits the destination of a stake move. Rewards that had accrued in the
+ * source stay untracked, as they were there: only the principal that left
+ * (or less, if fewer TAO arrived) moves, with all of its cost.
+ */
+function arriveStake(position: CostBasisPosition, event: MoveStakeEvent, principalOut: bigint, costOut: bigint): CostBasisPosition {
+  return putStake(position, event.toStakeKey, min(principalOut, event.toAmount), costOut, event.toAlpha ?? 0n);
+}
+
+/**
+ * Applies one event to one coldkey's position, returning a new position.
+ * A `moveStake` to another coldkey only takes from this position here; use
+ * {@link foldCostBasis} or {@link applyCostBasisEventTo}, which also credit
+ * the destination.
+ */
 export function applyCostBasisEvent(
   position: CostBasisPosition,
   event: CostBasisEvent,
@@ -134,47 +223,40 @@ export function applyCostBasisEvent(
       return removeLiquid(position, event.amount)[0];
     case "stake": {
       const [next, movedCost] = removeLiquid(position, event.amount);
-      const existing = position.stakes.get(event.stakeKey) ?? { principal: asRao(0n), cost: 0n };
-      const stakes = new Map(position.stakes);
-      stakes.set(event.stakeKey, {
-        principal: asRao(existing.principal + event.amount),
-        cost: existing.cost + movedCost,
-      });
-      return { ...next, stakes };
+      return putStake(next, event.stakeKey, event.amount, movedCost, event.alpha ?? 0n);
     }
     case "unstake": {
-      const existing = position.stakes.get(event.stakeKey) ?? { principal: asRao(0n), cost: 0n };
-      const amount: bigint = event.amount;
-      let principalOut: bigint;
-      let costOut: bigint;
-      if (event.share) {
-        const { numerator, denominator } = event.share;
-        if (denominator <= 0n || numerator < 0n) {
-          throw new RangeError(`Stake share must be non-negative over a positive denominator, got ${numerator}/${denominator}`);
-        }
-        const clamped = min(numerator, denominator);
-        principalOut = (existing.principal * clamped) / denominator;
-        costOut = proRata(existing.cost, clamped, denominator);
-      } else {
-        principalOut = min(amount, existing.principal);
-        costOut = proRata(existing.cost, principalOut, existing.principal);
-      }
-
-      const stakes = new Map(position.stakes);
-      const principalLeft = existing.principal - principalOut;
-      if (principalLeft > 0n) {
-        stakes.set(event.stakeKey, { principal: asRao(principalLeft), cost: existing.cost - costOut });
-      } else {
-        stakes.delete(event.stakeKey);
-      }
-
+      const [next, principalOut, costOut] = takeStake(position, event.stakeKey, event.amount, event.alpha);
       // The returned TAO carries the principal's cost. Anything beyond the
       // principal is a reward, at the emission rule. Getting back less than
       // the principal keeps the whole cost on fewer TAO.
-      const reward = max0(amount - principalOut);
-      return addLiquid({ ...position, stakes }, amount, costOut + reward * rewardPrice(rule, event.priceCents));
+      const reward = max0(event.amount - principalOut);
+      return addLiquid(next, event.amount, costOut + reward * rewardPrice(rule, event.priceCents));
+    }
+    case "moveStake": {
+      const [next, principalOut, costOut] = takeStake(position, event.stakeKey, event.amount, event.alpha);
+      return event.toColdkey === event.coldkey ? arriveStake(next, event, principalOut, costOut) : next;
     }
   }
+}
+
+/**
+ * Applies one event to a mutable state map, in place: the streaming form of
+ * {@link foldCostBasis}, for callers that can't hold every event in memory.
+ */
+export function applyCostBasisEventTo(
+  state: Map<Coldkey, CostBasisPosition>,
+  event: CostBasisEvent,
+  rule: EmissionBasisRule,
+): void {
+  const position = state.get(event.coldkey) ?? EMPTY;
+  if (event.kind === "moveStake" && event.toColdkey !== event.coldkey) {
+    const [next, principalOut, costOut] = takeStake(position, event.stakeKey, event.amount, event.alpha);
+    state.set(event.coldkey, next);
+    state.set(event.toColdkey, arriveStake(state.get(event.toColdkey) ?? EMPTY, event, principalOut, costOut));
+    return;
+  }
+  state.set(event.coldkey, applyCostBasisEvent(position, event, rule));
 }
 
 /**
@@ -188,9 +270,7 @@ export function foldCostBasis(
   initial: CostBasisState = new Map(),
 ): CostBasisState {
   const state = new Map(initial);
-  for (const event of events) {
-    state.set(event.coldkey, applyCostBasisEvent(state.get(event.coldkey) ?? EMPTY, event, rule));
-  }
+  for (const event of events) applyCostBasisEventTo(state, event, rule);
   return state;
 }
 

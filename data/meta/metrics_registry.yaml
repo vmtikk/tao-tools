@@ -580,3 +580,38 @@
   changelog:
     - v1: initial (Phase 3.3)
     - v2: "input change only, definition unchanged (2026-09-28): account_balances_daily v3 now seeds genesis balances (18,619 accounts, ~1.82M TAO endowed directly in genesis state) and counts free + reserved. Values move a lot — the series now starts near 18.6K wallets instead of 8, and no coldkey goes negative — so the version is bumped to keep old and new numbers distinguishable."
+
+- name: supply_in_profit_daily
+  version: 1
+  definition: >
+    Percent of supply in profit, by ESTIMATED COST BASIS (§7.3; not MVRV, and
+    an account-level approximation: Bittensor has no coin-level basis). Per
+    UTC day, the share of TAO held (free balance + staked principal, per
+    coldkey, pallet-derived accounts excluded) by coldkeys whose average cost
+    basis is strictly below that day's composite close. Each coldkey's basis is
+    a running weighted average in integer cent-rao: TAO received is marked at
+    the 1-minute composite at that block's time, TAO sent or burned leaves at
+    the average, and staking carries its basis into a per-subnet stake bucket
+    and back out on unstake (dTAO unstakes take the alpha share of the
+    position). Folded by the pipeline (packages/pipeline/src/costBasis,
+    over core's costBasis reducer and fromChain mapper) into
+    silver_cost_basis_daily, which this reads; the fold takes its parameters
+    from this entry. Known limits, so the chart can say so - every inflow
+    before 2024-04-11 (genesis included) shares the 2024-04-11 price, the
+    first we have; staking rewards that never left stake are not in supply
+    until unstaked, when TAO returned beyond the principal enters at market
+    price; stake moved by a hotkey swap (no stake events) loses its basis.
+  params:
+    supply_scope: liquid_plus_staked
+    stake_basis: carried
+    emission_basis: market
+    genesis_basis: first_available_price
+    price_source: existing
+  depends_on: []
+  sql: >
+    SELECT timestamp_ms, in_profit_rao * 100.0 / total_rao AS value
+    FROM silver_cost_basis_daily
+    WHERE total_rao > 0
+    ORDER BY timestamp_ms
+  changelog:
+    - v1: "initial (2026-12-01, Phase 4.2), parameters as decided 2026-11-29 (tao-analytics-plan.md §7.3)"

@@ -68,6 +68,7 @@ const SILVER_VIEW_FILES: Record<string, string> = {
   silver_balance_events: "balance_events.parquet",
   silver_account_snapshots: "account_snapshots.parquet",
   silver_ohlcv_1m: "ohlcv_1m.parquet",
+  silver_cost_basis_daily: "cost_basis_daily.parquet",
 };
 
 /**
@@ -246,6 +247,19 @@ export async function materializeGold(registryPath?: string): Promise<Materializ
       };
 
       await createChainSilverViews(null);
+
+      // Written by materializeCostBasis (supply_in_profit_daily's fold, which
+      // can't be SQL). Empty when it hasn't run, like balance_events above.
+      const costBasisPath = `${silverDir()}/cost_basis_daily.parquet`;
+      await connection.run(
+        existsSync(costBasisPath)
+          ? `CREATE OR REPLACE VIEW silver_cost_basis_daily AS SELECT * FROM read_parquet('${escapeSqlLiteral(costBasisPath)}');`
+          : `CREATE OR REPLACE VIEW silver_cost_basis_daily AS
+             SELECT CAST(NULL AS BIGINT) AS timestamp_ms, CAST(NULL AS INTEGER) AS spot_cents,
+                    CAST(NULL AS BIGINT) AS in_profit_rao, CAST(NULL AS BIGINT) AS total_rao,
+                    CAST(NULL AS INTEGER) AS holders
+             WHERE FALSE;`,
+      );
 
       // Runtime-controlled ("modl"-prefixed) accounts, so registry SQL can
       // tell protocol plumbing apart from user activity. DuckDB can't decode

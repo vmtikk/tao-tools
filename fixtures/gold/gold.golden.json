@@ -84,6 +84,11 @@
       "metric": "exchange_balances_daily",
       "version": 2,
       "points": []
+    },
+    {
+      "metric": "supply_in_profit_daily",
+      "version": 1,
+      "points": []
     }
   ]
 }
