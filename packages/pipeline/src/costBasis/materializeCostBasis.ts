@@ -40,8 +40,9 @@ import { loadRegistry } from "../registry/loader.js";
  * own `price_composite_usd` SQL) at or before its block's timestamp, or the
  * first composite minute for anything earlier (`genesis_basis:
  * first_available_price`, `price_source: existing`). Each day's spot is that
- * day's close (`price_composite_usd_daily`'s SQL), and only days with a
- * close get a row.
+ * day's close (`price_composite_usd_daily`'s SQL). Days without a close still
+ * get a row, with no spot and no in-profit figure, because the same fold
+ * also counts stakers (`wallet_count_staked`), which needs no price.
  */
 
 const METRIC = "supply_in_profit_daily";
@@ -50,17 +51,25 @@ const DAY_MS = 86_400_000;
  * Bumped when this module's logic changes, so a cached output from older
  * code is rebuilt even though its inputs are unchanged.
  */
-const LOGIC_VERSION = 3;
+const LOGIC_VERSION = 4;
 
 /** Blocks per silver read. Later history holds ~200 pallet sweep transfers per block. */
 const DEFAULT_BLOCKS_PER_READ = 5_000;
 
+/**
+ * One UTC day at its close. Every day with a block gets a row, so the counts
+ * cover all of chain history. `spotCents` and `inProfitRao` are NULL on days
+ * with no composite close (everything before 2024-04-11).
+ */
 export interface CostBasisDailyRow {
   timestampMs: number;
-  spotCents: number;
-  inProfitRao: bigint;
+  spotCents: number | null;
+  inProfitRao: bigint | null;
   totalRao: bigint;
+  /** Coldkeys holding anything: positive free balance or staked principal. */
   holders: number;
+  /** Coldkeys with staked principal > 0 in any subnet (wallet_count_staked, §7.1 series 2). */
+  stakers: number;
 }
 
 export interface MaterializeCostBasisResult {
@@ -280,15 +289,28 @@ export async function materializeCostBasis(opts: MaterializeCostBasisOptions = {
     const out: CostBasisDailyRow[] = [];
     let currentDay: number | null = null;
     const closeDay = (day: number): void => {
-      const spot = dailyClose.get(day);
-      if (spot === undefined) return;
-      const { inProfit, total } = supplyInProfit(state, asUsdCents(spot), isPallet);
+      const spot = dailyClose.get(day) ?? null;
+      // Total supply doesn't depend on the price; in-profit does, so it is
+      // only kept on priced days.
+      const { inProfit, total } = supplyInProfit(state, asUsdCents(spot ?? 0), isPallet);
       let holders = 0;
+      let stakers = 0;
       for (const [coldkey, p] of state) {
         if (isPallet(coldkey)) continue;
-        if (p.liquid > 0n || p.stakes.size > 0) holders++;
+        // The reducer deletes a stake position once its principal reaches
+        // zero, so a non-empty map means principal > 0 somewhere.
+        const staked = p.stakes.size > 0;
+        if (staked) stakers++;
+        if (staked || p.liquid > 0n) holders++;
       }
-      out.push({ timestampMs: day, spotCents: spot, inProfitRao: inProfit, totalRao: total, holders });
+      out.push({
+        timestampMs: day,
+        spotCents: spot,
+        inProfitRao: spot === null ? null : inProfit,
+        totalRao: total,
+        holders,
+        stakers,
+      });
     };
 
     for (let from = minBlock; from <= maxBlock; from += blocksPerRead) {
@@ -315,12 +337,15 @@ export async function materializeCostBasis(opts: MaterializeCostBasisOptions = {
     if (currentDay !== null) closeDay(currentDay);
 
     await connection.run(
-      `CREATE OR REPLACE TABLE cost_basis_daily (timestamp_ms BIGINT, spot_cents INTEGER, in_profit_rao BIGINT, total_rao BIGINT, holders INTEGER);`,
+      `CREATE OR REPLACE TABLE cost_basis_daily (timestamp_ms BIGINT, spot_cents INTEGER, in_profit_rao BIGINT, total_rao BIGINT, holders INTEGER, stakers INTEGER);`,
     );
     for (let k = 0; k < out.length; k += 1_000) {
       const values = out
         .slice(k, k + 1_000)
-        .map((r) => `(${r.timestampMs}, ${r.spotCents}, ${r.inProfitRao}, ${r.totalRao}, ${r.holders})`)
+        .map(
+          (r) =>
+            `(${r.timestampMs}, ${r.spotCents ?? "NULL"}, ${r.inProfitRao ?? "NULL"}, ${r.totalRao}, ${r.holders}, ${r.stakers})`,
+        )
         .join(",");
       await connection.run(`INSERT INTO cost_basis_daily VALUES ${values};`);
     }

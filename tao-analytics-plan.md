@@ -12,15 +12,15 @@ phase builds a layer that nothing above it consumes yet.
 
 ---
 
-## Current status (2026-11-29)
+## Current status (2026-12-02)
 
 | Phase | State |
 |---|---|
 | 0 — Walking skeleton | ✅ Done, **except the Vercel deploy** (README "Going from local to real infra", step 3). The site runs locally only. |
 | 1 — Prices and volume | ✅ Done, with the deviations recorded in §4.1 (no direct TAO/BTC market; chart 2 is an implied cross-rate). 1.5's live edge is `packages/web/lib/useLiveTicker.ts`. |
 | 2 — Chain index | ✅ Done. Bronze blocks 1–8,929,643 (2026-09-06), silver decoded (2026-09-08), reconciliation run for real and clean to within dust (2026-09-28). |
-| 3 — Chain metrics | ✅ Mostly done. Wallet-count series 1 and 3, exchange labels and exchange balances are built and no longer provisional (genesis seed, 2026-09-28). **Series 2 (stake > 0) not built** — see 3.1. |
-| 4 — Supply in profit | ⏳ **Code done 2026-12-01, full run pending.** 4.0 spike and cost-basis rules 2026-11-29, 4.1 reducer the same day, stake decoding (silver v2) and 4.2 (`supply_in_profit_daily`, chart 5) 2026-12-01. Silver v2 rebuilt to block 9,632,878 and checked against v1 2026-12-02; full fold run the same day. |
+| 3 — Chain metrics | ✅ Done. Wallet-count series 1 and 3, exchange labels and exchange balances are built and no longer provisional (genesis seed, 2026-09-28). Series 2 (stake > 0, `wallet_count_staked`) built 2026-12-02 from the Phase 4.2 fold, and chart 4 is on the site with all three lines — see 3.1. |
+| 4 — Supply in profit | ✅ Done 2026-12-02. 4.0 spike and cost-basis rules 2026-11-29, 4.1 reducer the same day, stake decoding (silver v2) and 4.2 (`supply_in_profit_daily`, chart 5) 2026-12-01. Silver v2 rebuilt to block 9,632,878 and checked against v1 2026-12-02; full fold run the same day. |
 | 5 — Hardening | Not started. No nightly gold/export job, no CI, Blockmachine still on Pro. |
 
 **Deviations from this spec that are deliberate and stay** (mostly found for efficiency or
@@ -40,8 +40,7 @@ correctness reasons once real data arrived; the README has the full account of e
 - **Social data was added despite §1 listing it out of scope:** YouTube channel stats and Google
   Trends (`social_trends_bittensor_weekly`). Independent of the chain path; kept.
 
-**Still promised by this spec and not built:** the Vercel deploy and nightly job (§9);
-wallet-count series 2 (§7.1); archiving reconciliation reads to `chain/checkpoints/` (§2); the
+**Still promised by this spec and not built:** the Vercel deploy and nightly job (§9); archiving reconciliation reads to `chain/checkpoints/` (§2); the
 cross-rate check as a nightly assertion (1.3); everything in Phase 5.
 
 ---
@@ -752,7 +751,21 @@ checkpoints" clause was met 2026-09-28. **Phase 2 is done.**)
 
 **Update 2026-09-28: no longer provisional.** Reconciliation passed and `account_balances_daily` v3
 is genesis-seeded (closeout item 3 above); the "provisional" paragraphs below, including 3.3's
-negative-balance findings, are kept as history. What 3.1 still lacks is series 2 (stake > 0).
+negative-balance findings, are kept as history.
+
+**Update 2026-12-02: series 2 built, 3.1 complete.** `wallet_count_staked` (v1) counts coldkeys
+with staked principal > 0 in any subnet at each day's close, pallet accounts excluded. It is not
+registry SQL over silver: the Phase 4.2 cost-basis fold already tracks per-coldkey, per-subnet
+stake (coldkey-attributed by silver v2 and the `fromChain` mapper), so the fold writes a `stakers`
+column into `silver_cost_basis_daily` and the registry entry selects it. To cover all of history
+like series 1 and 3, that table now has a row for every day from genesis (1,354), with
+`spot_cents`/`in_profit_rao` NULL before the first price close; `supply_in_profit_daily` v2 only
+adds the matching filter (values unchanged, same 966 days). Result: 42 stakers on genesis day
+(2023-03-20), 11,090 on 2024-01-01, 46,309 on 2026-01-01, **62,873** on 2026-12-02, against
+415,644 holders (free balance or stake). It undercounts slightly, by design of the fold: stake
+that only accrued as rewards (no stake event) is untracked, so a coldkey that unstaked its
+principal but left rewards staked drops out; the 213 unattributed stake events are not counted.
+Chart 4 (`WalletCountChart`, three lines on one axis) is on the site, before chart 5.
 
 **3.1 built against the complete index as of 2026-09-09, and still provisional:
 `chain:reconcile-checkpoints` has never completed successfully against real chain data.** The
@@ -773,7 +786,7 @@ comes back clean. 3.3 below quantifies exactly how unverified they are.
   sparse table into a continuous daily series via crossing-detection (does a coldkey's
   above-threshold/below-threshold state change between consecutive sparse rows?) plus a
   gaps-and-islands forward-fill, rather than materializing the full dense cross product.
-- **Series 2 (stake > 0) is not built** — §4.2's known gap still stands: stake events are keyed by
+- **Series 2 (stake > 0) is not built** (built 2026-12-02, see the update above) — §4.2's known gap still stands: stake events are keyed by
   hotkey, not coldkey, and turning that into "coldkeys with stake > 0" needs a hotkey→coldkey mapping
   via the `Owner` storage item. That's an RPC job, so it's blocked on RU budget same as reconciliation.
   **Revised 2026-11-29 (Phase 4.0 spike): probably no RPC needed.** Pre-dTAO, every
@@ -941,7 +954,9 @@ price, no new price venues (chart starts 2024-04-11).
      or a pool Withdraw (~8.9M), mapped to `unstake` + `dispose`; (2) subnet 24 keeping about half
      of each stake from ~9.55M (2026-11-13), where the coldkey's one larger pool Transfer is the
      leg and the excess is a disposal like a fee. A 5,000-in-100,000 block sample after that
-     finds a handful left.
+     finds a handful left. The full fold rerun of 2026-12-02 (`chain:materialize-cost-basis`,
+     81 min, for wallet-count series 2) confirms it: **213 unmatched** out of 23.9M matched stake
+     events (plus 3.86M moves, 460.7M reducer events).
    - Minute prices had stopped at 2026-09-10; the price backfill against R2 bronze then died on
      a local `renameSync` of its temp file (the writer now writes straight to the object on R2,
      an atomic PUT). One stray `prices/binance/BTCUSDT/2026-09.parquet.tmp-...` object may remain

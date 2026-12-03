@@ -731,7 +731,12 @@ address (`5EsyFE...gq1`), each paying a fee and having its last few rao reaped. 
 
 With the event set reconciled and the genesis baseline in, **Phase 3's wallet counts and exchange
 balances are no longer provisional** — the remaining known error is the ~0.005 TAO of dust
-mismatches above. Wallet-count series 2 (stake > 0) is still unbuilt.
+mismatches above. Wallet-count series 2 (stake > 0, `wallet_count_staked`) was built on
+2026-12-02 from the Phase 4.2 cost-basis fold, which already tracks each coldkey's stake per
+subnet: the fold writes a daily `stakers` count into `silver_cost_basis_daily` (now one row per
+day from genesis, price columns NULL before 2024-04-11), and the site's wallet-count chart shows
+all three series. 62,873 coldkeys had stake on 2026-12-02. It slightly undercounts: stake that only
+ever accrued as rewards isn't tracked by the fold.
 
 ### Sharded gold metrics (`shard_by`)
 
@@ -876,9 +881,9 @@ purely via `.env` — DuckDB `COPY` writes identically either way, no code chang
    been run — see plan §4.2 for the three gate answers. The full genesis backfill is done
    (2026-09-06, ~26.8M RPC calls at 3 per block). The monthly RU budget ran out once already
    (2026-09-05, implying ~1 RU/call — see above);
-   check it before the next RPC-bound job, since everything still blocking Phase 3 —
-   reconciliation, the genesis-baseline reads, and the hotkey→coldkey map wallet-count series 2
-   needs — is RPC-bound.
+   check it before the next RPC-bound job. (Phase 3 no longer needs any: reconciliation and the
+   genesis-baseline reads are done, and wallet-count series 2 turned out not to need the
+   hotkey→coldkey map, since the coldkey is recoverable from bronze.)
 3. **Vercel**: connect the repo, set the build to `pnpm --filter @tao-tools/web run build`,
    and wire the nightly job (plan §9) to push `data/export/gold.json` and hit the deploy hook.
    Not done yet.

@@ -9,6 +9,7 @@ import { silverDir } from "../src/paths.js";
 const REGISTRY_PATH = join(import.meta.dirname, "..", "..", "..", "data", "meta", "metrics_registry.yaml");
 const TAO = 1_000_000_000n;
 const DAY1 = Date.UTC(2024, 3, 11);
+const DAY0 = DAY1 - 86_400_000;
 const DAY2 = DAY1 + 86_400_000;
 const ALICE = "5Alice";
 const BOB = "5Bob";
@@ -39,22 +40,23 @@ async function writeSilver(): Promise<void> {
   );
   await copy(
     `SELECT * FROM (VALUES
-       (1::BIGINT, 3::INTEGER, ${DAY1 + 60_000}::BIGINT, '${ALICE}', '${BOB}', ${4n * TAO}::BIGINT, 1::INTEGER, 'ApplyExtrinsic'),
-       (2::BIGINT, 5::INTEGER, ${DAY2 + 60_000}::BIGINT, '${ALICE}', '${CAROL}', ${1n * TAO}::BIGINT, 2::INTEGER, 'ApplyExtrinsic'),
-       (2::BIGINT, 7::INTEGER, ${DAY2 + 60_000}::BIGINT, '${ALICE}', '${POOL}', ${1n * TAO}::BIGINT, 3::INTEGER, 'ApplyExtrinsic')
+       (1::BIGINT, 3::INTEGER, ${DAY0 + 60_000}::BIGINT, '${ALICE}', '${BOB}', ${1n * TAO}::BIGINT, 1::INTEGER, 'ApplyExtrinsic'),
+       (2::BIGINT, 3::INTEGER, ${DAY1 + 60_000}::BIGINT, '${ALICE}', '${BOB}', ${3n * TAO}::BIGINT, 1::INTEGER, 'ApplyExtrinsic'),
+       (3::BIGINT, 5::INTEGER, ${DAY2 + 60_000}::BIGINT, '${ALICE}', '${CAROL}', ${1n * TAO}::BIGINT, 2::INTEGER, 'ApplyExtrinsic'),
+       (3::BIGINT, 7::INTEGER, ${DAY2 + 60_000}::BIGINT, '${ALICE}', '${POOL}', ${1n * TAO}::BIGINT, 3::INTEGER, 'ApplyExtrinsic')
      ) t(block_number, event_index, timestamp_ms, from_coldkey, to_coldkey, amount_rao, extrinsic_index, phase)`,
     "transfers.parquet",
   );
   // Bob stakes his 4 TAO pre-dTAO style: a Withdraw plus a nameless StakeAdded.
   await copy(
     `SELECT * FROM (VALUES
-       (2::BIGINT, 1::INTEGER, ${DAY2 + 60_000}::BIGINT, 'withdraw', '${BOB}', ${4n * TAO}::BIGINT, 1::INTEGER, 'ApplyExtrinsic')
+       (3::BIGINT, 1::INTEGER, ${DAY2 + 60_000}::BIGINT, 'withdraw', '${BOB}', ${4n * TAO}::BIGINT, 1::INTEGER, 'ApplyExtrinsic')
      ) t(block_number, event_index, timestamp_ms, kind, coldkey, amount_rao, extrinsic_index, phase)`,
     "balance_events.parquet",
   );
   await copy(
     `SELECT * FROM (VALUES
-       (2::BIGINT, 2::INTEGER, ${DAY2 + 60_000}::BIGINT, 'stakeAdded', NULL::VARCHAR, '5Hot', NULL::INTEGER,
+       (3::BIGINT, 2::INTEGER, ${DAY2 + 60_000}::BIGINT, 'stakeAdded', NULL::VARCHAR, '5Hot', NULL::INTEGER,
         ${4n * TAO}::BIGINT, NULL::UBIGINT, NULL::BIGINT, NULL::VARCHAR, NULL::VARCHAR, NULL::INTEGER, 1::INTEGER, 'ApplyExtrinsic')
      ) t(block_number, event_index, timestamp_ms, kind, coldkey, hotkey, netuid, amount_rao, alpha_amount, fee_rao,
          dest_coldkey, dest_hotkey, dest_netuid, extrinsic_index, phase)`,
@@ -68,7 +70,7 @@ async function readOutput(): Promise<unknown[][]> {
   const instance = await DuckDBInstance.create(":memory:");
   const c = await instance.connect();
   const rows = await (await c.run(
-    `SELECT timestamp_ms, spot_cents, in_profit_rao, total_rao, holders FROM read_parquet('${silverDir()}/cost_basis_daily.parquet') ORDER BY 1`,
+    `SELECT timestamp_ms, spot_cents, in_profit_rao, total_rao, holders, stakers FROM read_parquet('${silverDir()}/cost_basis_daily.parquet') ORDER BY 1`,
   )).getRows();
   c.closeSync();
   instance.closeSync();
@@ -97,11 +99,14 @@ describe("materializeCostBasis", () => {
     expect(result?.stats).toMatchObject({ stakesMatched: 1, stakesUnmatched: 0, genesisAccounts: 1 });
 
     expect(await readOutput()).toEqual([
+      // Day 0 is before the first composite close: counts and supply, but no spot and no in-profit figure.
+      [BigInt(DAY0), null, null, 10n * TAO, 2, 0],
       // Day 1 closes at $100: Alice (6) and Bob (4) both hold at $100, which is not below spot.
-      [BigInt(DAY1), 10_000, 0n, 10n * TAO, 2],
+      [BigInt(DAY1), 10_000, 0n, 10n * TAO, 2, 0],
       // Day 2 closes at $150. Alice 4 @ $100 and Bob 4 staked @ $100 are in profit;
       // Carol 1 @ $200 (the minute price when she received it) is not. The pool is excluded.
-      [BigInt(DAY2), 15_000, 8n * TAO, 9n * TAO, 3],
+      // Bob is the one staker.
+      [BigInt(DAY2), 15_000, 8n * TAO, 9n * TAO, 3, 1],
     ]);
   });
 

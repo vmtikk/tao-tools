@@ -3,6 +3,7 @@ import { LiveUsdPriceChart } from "../components/LiveUsdPriceChart";
 import { PriceChart } from "../components/PriceChart";
 import { VolumeChart } from "../components/VolumeChart";
 import { TransferCountChart } from "../components/TransferCountChart";
+import { WalletCountChart } from "../components/WalletCountChart";
 
 export default function HomePage() {
   const gold = loadGoldExport();
@@ -13,6 +14,15 @@ export default function HomePage() {
   const protocolTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_protocol_daily");
   const dustTransferCountSeries = gold.series.find((s) => s.metric === "transfer_count_dust_daily");
   const supplyInProfitSeries = gold.series.find((s) => s.metric === "supply_in_profit_daily");
+  // §7.1 order, which is also the colour order: free balance, stake, dust-filtered.
+  const walletCountSeries = [
+    { metric: "wallet_count_free_balance", label: "Free balance > 0" },
+    { metric: "wallet_count_staked", label: "Stake > 0" },
+    { metric: "wallet_count_dust_filtered", label: "Free balance > 0.01 TAO" },
+  ].map(({ metric, label }) => {
+    const found = gold.series.find((s) => s.metric === metric);
+    return { label, points: found?.points ?? [], version: found?.version };
+  });
 
   return (
     <main>
@@ -66,6 +76,27 @@ export default function HomePage() {
             series jump every time a new venue came online rather than reflecting real activity
             change. Undercounts vs. aggregators, but every point is comparable to every other
             (tao-analytics-plan.md §4.1).
+          </p>
+        </div>
+      </section>
+
+      <section className="chart-section">
+        <h2>Wallet count</h2>
+        <p className="section-subtitle">
+          Distinct coldkeys at each UTC day&apos;s close, by three definitions.
+          {walletCountSeries.every((s) => s.version !== undefined)
+            ? ` Metrics v${walletCountSeries.map((s) => s.version).join(" / v")}.`
+            : ""}
+        </p>
+        <div className="chart-card">
+          <WalletCountChart series={walletCountSeries.map(({ label, points }) => ({ label, points }))} />
+          <p className="caveat">
+            <strong>Coldkeys, never hotkeys</strong>, and three definitions kept apart on purpose: any
+            free balance (includes airdrop and dust accounts), free balance above 0.01 TAO, and any
+            staked TAO. A wallet can be in more than one line. Stake counts the principal staked through
+            stake events, so it slightly undercounts: a coldkey whose only remaining stake is rewards that
+            accrued while staked isn&apos;t in it. Protocol (pallet) accounts are excluded from the stake
+            line (tao-analytics-plan.md §7.1).
           </p>
         </div>
       </section>

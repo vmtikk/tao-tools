@@ -8,6 +8,8 @@
   --gridline: #e1e0d9;
   --baseline: #c3c2b7;
   --series-1: #2a78d6;
+  --series-2: #f47230;
+  --series-3: #00b894;
   --border-hairline: rgba(11, 11, 11, 0.1);
   --live-accent: #d6482a;
   --volume-bar: #7a8ea6;
@@ -25,6 +27,8 @@
     --gridline: #2c2c2a;
     --baseline: #383835;
     --series-1: #3987e5;
+    --series-2: #e76624;
+    --series-3: #00a888;
     --border-hairline: rgba(255, 255, 255, 0.1);
     --live-accent: #ef6347;
     --volume-bar: #4d5f74;
@@ -42,6 +46,8 @@
   --gridline: #2c2c2a;
   --baseline: #383835;
   --series-1: #3987e5;
+  --series-2: #e76624;
+  --series-3: #00a888;
   --border-hairline: rgba(255, 255, 255, 0.1);
   --live-accent: #ef6347;
   --volume-bar: #4d5f74;
@@ -213,8 +219,8 @@ td {
   border-bottom: 1px solid var(--border-hairline);
 }
 
-td:last-child,
-th:last-child {
+td:not(:first-child),
+th:not(:first-child) {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -285,4 +291,68 @@ th {
   margin-top: 16px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* Multi-series line chart (WalletCountChart). Categorical slots in fixed order;
+   light-mode slots 2-3 sit below 3:1 on the surface, so each line also has a
+   legend entry, a direct end label and the table view. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 16px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.series-stroke-1 { stroke: var(--series-1); }
+.series-stroke-2 { stroke: var(--series-2); }
+.series-stroke-3 { stroke: var(--series-3); }
+.series-fill-1 { fill: var(--series-1); background: var(--series-1); }
+.series-fill-2 { fill: var(--series-2); background: var(--series-2); }
+.series-fill-3 { fill: var(--series-3); background: var(--series-3); }
+
+.multi-line {
+  fill: none;
+  stroke-width: 2;
+}
+
+.multi-dot {
+  stroke: var(--surface-1);
+  stroke-width: 2;
+}
+
+.tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.tooltip-row strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tooltip-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }

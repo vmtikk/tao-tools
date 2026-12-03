@@ -496,6 +496,31 @@
     - v1: initial (Phase 3.1)
     - v2: "input change only, definition unchanged (2026-09-28): account_balances_daily v3 now seeds genesis balances (18,619 accounts, ~1.82M TAO endowed directly in genesis state) and counts free + reserved. Values move a lot — the series now starts near 18.6K wallets instead of 8, and no coldkey goes negative — so the version is bumped to keep old and new numbers distinguishable."
 
+- name: wallet_count_staked
+  version: 1
+  definition: >
+    Daily count of distinct coldkeys with stake > 0 (§7.1 series 2), at each
+    UTC day's close, from genesis. Coldkeys only: pre-dTAO stake events name
+    only the hotkey, and the cost-basis mapper attributes each one to the
+    coldkey whose Withdraw/Deposit sits in the same extrinsic; from dTAO the
+    events carry the coldkey. Counted by the supply_in_profit_daily fold
+    (packages/pipeline/src/costBasis), which tracks per-coldkey, per-subnet
+    staked principal and writes the count to silver_cost_basis_daily. A
+    coldkey counts while it has principal > 0 in any subnet. Pallet-derived
+    accounts are excluded. Known limits, all undercounting - stake that only
+    ever accrued as rewards (no stake event put it there) is not tracked, so a
+    coldkey that unstakes its principal but leaves rewards staked drops out,
+    and one that only ever received stake as rewards is never in; stake events
+    the mapper can't attribute to a coldkey are not counted.
+  params: {}
+  depends_on: []
+  sql: >
+    SELECT timestamp_ms, stakers AS value
+    FROM silver_cost_basis_daily
+    ORDER BY timestamp_ms
+  changelog:
+    - v1: "initial (2026-12-02), closing Phase 3.1: unblocked by silver v2's coldkey-attributed stake events and the Phase 4.2 fold"
+
 - name: social_trends_bittensor_weekly
   version: 1
   definition: >
@@ -582,7 +607,7 @@
     - v2: "input change only, definition unchanged (2026-09-28): account_balances_daily v3 now seeds genesis balances (18,619 accounts, ~1.82M TAO endowed directly in genesis state) and counts free + reserved. Values move a lot — the series now starts near 18.6K wallets instead of 8, and no coldkey goes negative — so the version is bumped to keep old and new numbers distinguishable."
 
 - name: supply_in_profit_daily
-  version: 1
+  version: 2
   definition: >
     Percent of supply in profit, by ESTIMATED COST BASIS (§7.3; not MVRV, and
     an account-level approximation: Bittensor has no coin-level basis). Per
@@ -611,7 +636,8 @@
   sql: >
     SELECT timestamp_ms, in_profit_rao * 100.0 / total_rao AS value
     FROM silver_cost_basis_daily
-    WHERE total_rao > 0
+    WHERE total_rao > 0 AND spot_cents IS NOT NULL
     ORDER BY timestamp_ms
   changelog:
     - v1: "initial (2026-12-01, Phase 4.2), parameters as decided 2026-11-29 (tao-analytics-plan.md §7.3)"
+    - v2: "guard only, values unchanged (2026-12-02): silver_cost_basis_daily now has a row for every day so it can carry wallet_count_staked from genesis, with spot_cents and in_profit_rao NULL before the first composite close. The new spot_cents filter keeps those days out, so the output is the same 966 days as v1."

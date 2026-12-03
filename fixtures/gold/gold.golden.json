@@ -76,6 +76,11 @@
       ]
     },
     {
+      "metric": "wallet_count_staked",
+      "version": 1,
+      "points": []
+    },
+    {
       "metric": "social_trends_bittensor_weekly",
       "version": 1,
       "points": []
@@ -87,7 +92,7 @@
     },
     {
       "metric": "supply_in_profit_daily",
-      "version": 1,
+      "version": 2,
       "points": []
     }
   ]

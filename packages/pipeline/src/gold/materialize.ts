@@ -257,7 +257,7 @@ export async function materializeGold(registryPath?: string): Promise<Materializ
           : `CREATE OR REPLACE VIEW silver_cost_basis_daily AS
              SELECT CAST(NULL AS BIGINT) AS timestamp_ms, CAST(NULL AS INTEGER) AS spot_cents,
                     CAST(NULL AS BIGINT) AS in_profit_rao, CAST(NULL AS BIGINT) AS total_rao,
-                    CAST(NULL AS INTEGER) AS holders
+                    CAST(NULL AS INTEGER) AS holders, CAST(NULL AS INTEGER) AS stakers
              WHERE FALSE;`,
       );
 
