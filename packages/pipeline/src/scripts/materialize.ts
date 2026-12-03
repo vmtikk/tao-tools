@@ -34,10 +34,12 @@ async function main(): Promise<void> {
   const costBasis = await materializeCostBasis();
   if (!costBasis) {
     console.log("Silver: no chain silver yet, skipping the cost-basis fold");
-  } else if (costBasis.skipped) {
-    console.log(`Silver: cost basis unchanged, kept ${costBasis.destination}`);
   } else {
-    console.log(`Silver: ${costBasis.rowCount} cost-basis days -> ${costBasis.destination}`);
+    const how = costBasis.mode === "resumed" ? "resumed from the checkpoint" : `full fold (${costBasis.reason})`;
+    console.log(
+      `Silver: cost basis ${how}, blocks ${costBasis.fromBlock}-${costBasis.toBlock}; ` +
+        `${costBasis.rowCount} days -> ${costBasis.destination}`,
+    );
   }
 
   const gold = await materializeGold();

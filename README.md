@@ -768,6 +768,54 @@ hours. What fixed it was `account_balances_daily` v2 (aggregate per (coldkey, da
 running sum, see the registry changelog), which collapses that account to ~91 daily rows. Full run
 is now 7m11s.
 
+### The cost-basis fold and its checkpoint
+
+`supply_in_profit_daily` and `wallet_count_staked` read `silver/cost_basis_daily.parquet`, which
+is written by a sequential fold over all of chain history (`packages/pipeline/src/costBasis`, plan
+§7.3), not by registry SQL. From genesis that fold takes ~81 min at 9.6M blocks. So each run saves
+the fold's state at the close of the last complete UTC day in `silver/cost_basis_state/`, and the
+next run folds only the blocks after it:
+
+| Run | Time (2026-12-03, 9.63M blocks) |
+|---|---|
+| From genesis | ~81 min |
+| Resume over ~5 weeks of new blocks (254k) | 5m13s |
+| Resume with no new blocks (the open day is refolded) | 24s |
+
+`pipeline:materialize` runs it before gold. `chain:materialize-cost-basis` runs it alone and also
+prints the mapping statistics. Its flags:
+
+- `--full` ignores the checkpoint and folds from genesis.
+- `--verify` folds from genesis in memory as well, and fails unless the rows and statistics are
+  identical. It costs a full fold.
+- `--until-block N` folds only up to block N, as if silver ended there. Use it to leave a checkpoint
+  in the past and test a resume against real data.
+
+**When it starts over.** A checkpoint is only used while everything before it is unchanged.
+Otherwise the run folds from genesis and prints the reason:
+
+- the fold's logic version (`LOGIC_VERSION`), the registry entry's version or params, or the price
+  SQL changed — bump `LOGIC_VERSION` whenever the mapper or reducer in core changes;
+- any silver row the fold reads at or before the checkpoint block changed, appeared or disappeared
+  (a digest: row count plus the sum of a hash of every column the fold reads, recomputed on every
+  run; the 24 s no-new-blocks run above includes that scan over 440M rows);
+- any minute price or daily close up to the end of the checkpoint day changed, a backfill included;
+- the genesis balances changed;
+- silver now ends before the checkpoint.
+
+Prices or blocks added after the checkpoint never invalidate it.
+
+**Crash safety.** The state is written to a sibling directory, `meta.json` last, and swapped in with
+renames. A run that dies mid-save leaves either the old checkpoint or none (which means a fold from
+genesis), never a mix. Leftover `cost_basis_state.tmp-*` and `.old-*` directories are removed on
+the next run. The output file is rebuilt in full on every run, from the checkpoint's rows plus the
+new ones, so it never depends on an earlier output.
+
+**Checked against real data (2026-12-03):** a fold stopped at block 9,380,000 (checkpoint at the
+end of 2026-10-27), then resumed to 9,632,878, gave all 1,354 rows identical to an independent fold
+from genesis over the same inputs, every column, and identical mapping statistics (23,915,407
+stakes matched, 3,859,810 moves, 213 unmatched, 460,743,809 events). The state is ~41 MB.
+
 ### Venues (Phase 1, §4.1)
 
 | Pair | Venues | Registry metric |

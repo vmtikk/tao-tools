@@ -937,8 +937,12 @@ price, no new price venues (chart starts 2024-04-11).
      `silver/cost_basis_daily.parquet` (one row per priced day: spot, TAO in profit, TAO held,
      holders), reading `emission_basis` from the registry entry. Inflows are priced at the
      1-minute composite at or before the block. It runs inside `pipeline:materialize` before
-     gold and skips itself when its inputs and parameters are unchanged;
-     `chain:materialize-cost-basis` forces a rebuild. ~15 min for 5.8M blocks, heap under 600MB.
+     gold. ~15 min for 5.8M blocks, heap under 600MB. **Incremental since 2026-12-03:** each
+     run checkpoints the state at the last complete day and the next resumes from it (5m13s for
+     5 weeks of blocks, 24 s with none, vs ~81 min from genesis), folding from genesis whenever
+     code, parameters, silver or prices before the checkpoint changed. Checked on real data: a
+     resume from block 9,380,000 matched a fold from genesis exactly, all 1,354 rows and the
+     mapping statistics. See README "The cost-basis fold and its checkpoint".
    - `supply_in_profit_daily` v1 in the registry, chart 5 on the page with the §7.3 caveats.
    - Trial result to 2025-06-18: 0% in profit on 2024-04-11 (everything earlier shares that day's
      $623 price), ~30-50% at mid-2025 prices, supply 6.4M -> 9.4M TAO.
